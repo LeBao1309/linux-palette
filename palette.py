@@ -85,7 +85,10 @@ def palette_for(image: Path, variant: str, mode: str, seed: Hct | None = None) -
         with Image.open(image) as source:
             sample = source.convert("RGB")
             sample.thumbnail((128, 128))
-            colour = max(sample.getcolors(sample.width * sample.height) or [], default=(0, (0, 128, 160)))[1]
+            quantized = sample.quantize(colors=12)
+            index = max(quantized.getcolors() or [(0, 0)])[1]
+            rgb = quantized.getpalette()
+            colour = rgb[index * 3:index * 3 + 3]
         seed = Hct.from_int(0xff000000 | colour[0] << 16 | colour[1] << 8 | colour[2])
     schemes = dict(zip(VARIANTS, (SchemeTonalSpot, SchemeVibrant, SchemeExpressive,
         SchemeFidelity, SchemeFruitSalad, SchemeMonochrome, SchemeNeutral,
@@ -364,19 +367,22 @@ class PaletteApp(Gtk.Application):
             from caelestia.utils.paths import scheme_path
             from caelestia.utils.scheme import Scheme, get_scheme
             from caelestia.utils.theme import apply_colours
-            from caelestia.utils.material import get_colours_for_image
+            from caelestia.utils.material.generator import gen_scheme
         except ImportError:
             self.status.set_text("Caelestia CLI is needed for Apply. Use Export instead.")
             return
-        backup = scheme_path.with_name("scheme-before-palette-" + datetime.now().strftime("%Y%m%d-%H%M%S") + ".json")
+        backup = scheme_path.with_name("scheme-before-palette-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
         try:
             shutil.copy2(scheme_path, backup)
             current = get_scheme()
-            base = get_colours_for_image(self.image, current)
+            mode = ("dark", "light")[self.mode.get_selected()]
+            variant = VARIANTS[self.variant.get_selected()]
+            target = Scheme({"name": "dynamic", "flavour": current.flavour,
+                             "mode": mode, "variant": variant, "colours": current.colours})
+            base = gen_scheme(target, Hct.from_int(0xff000000 | int(self.palette["primary"], 16)))
             base.update(self.palette)
             scheme = Scheme({"name": "dynamic", "flavour": current.flavour,
-                             "mode": ("dark", "light")[self.mode.get_selected()],
-                             "variant": VARIANTS[self.variant.get_selected()], "colours": base})
+                             "mode": mode, "variant": variant, "colours": base})
             scheme.save()
             apply_colours(scheme.colours, scheme.mode)
             if json.loads(scheme_path.read_text())["colours"]["primary"] != self.palette["primary"]:
