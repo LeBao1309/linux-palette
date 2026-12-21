@@ -34,4 +34,6 @@ This installs the application under `~/.local/share/linux-palette` and a desktop
 
 JSON export works without Caelestia. Direct theme application currently supports Caelestia only. GNOME, KDE and other desktops have different theme APIs and are not modified by this application.
 
-No license has been selected yet. Publication and reuse terms must be decided before a public release.
+## License
+
+MIT. See [LICENSE](LICENSE).

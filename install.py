@@ -24,7 +24,8 @@ def main():
     launcher.write_text("[Desktop Entry]\nType=Application\nName=Linux Palette\n"
         "Comment=Create and export image colour palettes\n"
         f"Exec={sys.executable} {app_dir / 'palette.py'}\n"
-        "Icon=preferences-desktop-theme\nTerminal=false\nCategories=Graphics;Utility;\n")
+        "Icon=preferences-desktop-theme\nTerminal=false\nCategories=Graphics;\n"
+        "StartupWMClass=local.caelestia.Palette\n")
 
 
 if __name__ == "__main__":
