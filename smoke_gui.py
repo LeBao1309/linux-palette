@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 """Exercise the installed GTK GUI without changing a desktop theme."""
 
-from palette import PaletteApp, triangle_mix
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+from palette import PaletteApp, image_seeds, triangle_mix
 from gi.repository import Gdk, GLib
 
 
 def main():
+    temporary = TemporaryDirectory()
+    image = Path(temporary.name) / "sample.png"
+    Image.new("RGB", (32, 32), "#138ca7").save(image)
     app = PaletteApp()
+    app.image = image
+    app.seeds = image_seeds(image)
     app.register(None)
     app.activate()
     context = GLib.MainContext.default()
@@ -28,6 +37,7 @@ def main():
     app.use_candidate()
     assert app.palette[app.active_role] == app.candidate_colour
     app.window.close()
+    temporary.cleanup()
     print("GUI smoke PASS")
 
 
