@@ -3,6 +3,8 @@
 
 import json
 import importlib.util
+import math
+from functools import lru_cache
 import os
 import re
 from pathlib import Path
@@ -12,7 +14,7 @@ from datetime import datetime
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gdk, Gio, GLib
+from gi.repository import Gtk, Gdk, Gio, GLib, GObject
 
 from materialyoucolor.hct import Hct
 from materialyoucolor.dynamiccolor.material_dynamic_colors import MaterialDynamicColors
@@ -36,6 +38,8 @@ RECIPE_HINTS = (
     "Playful colour clusters from the image, kept off text surfaces.",
 )
 SWATCHES = ("primary", "primaryContainer", "onPrimary", "secondary", "secondaryContainer", "onSecondary", "tertiary", "tertiaryContainer", "onTertiary", "surface", "surfaceContainer", "onSurface", "error")
+MIX_BACKGROUND = "f4f1eb"
+MIX_RADIUS = 72
 
 
 def contrast_ratio(first: str, second: str) -> float:
@@ -49,6 +53,50 @@ def contrast_ratio(first: str, second: str) -> float:
 
 def hct_hex(hue: float, chroma: float, tone: float) -> str:
     return f"{Hct.from_hct(hue % 360, chroma, tone).to_int() & 0xffffff:06x}"
+
+
+def _linear(channel: float) -> float:
+    return channel / 12.92 if channel <= .04045 else ((channel + .055) / 1.055) ** 2.4
+
+
+@lru_cache(maxsize=128)
+def _oklab(value: str) -> tuple[float, float, float]:
+    r, g, b = (_linear(int(value[i:i + 2], 16) / 255) for i in (0, 2, 4))
+    l = (0.4122214708*r + 0.5363325363*g + 0.0514459929*b) ** (1/3)
+    m = (0.2119034982*r + 0.6806995451*g + 0.1073969566*b) ** (1/3)
+    s = (0.0883024619*r + 0.2817188376*g + 0.6299787005*b) ** (1/3)
+    return (0.2104542553*l + 0.7936177850*m - 0.0040720468*s,
+            1.9779984951*l - 2.4285922050*m + 0.4505937099*s,
+            0.0259040371*l + 0.7827717662*m - 0.8086757660*s)
+
+
+def _from_oklab(l: float, a: float, b: float) -> str:
+    x = (l + 0.3963377774*a + 0.2158037573*b) ** 3
+    y = (l - 0.1055613458*a - 0.0638541728*b) ** 3
+    z = (l - 0.0894841775*a - 1.2914855480*b) ** 3
+    channels = (4.0767416621*x - 3.3077115913*y + 0.2309699292*z,
+                -1.2684380046*x + 2.6097574011*y - 0.3413193965*z,
+                -0.0041960863*x - 0.7034186147*y + 1.7076147010*z)
+    def encoded(channel):
+        channel = max(0, min(1, channel))
+        return 12.92*channel if channel <= .0031308 else 1.055*channel ** (1/2.4) - .055
+    return "".join(f"{round(encoded(channel)*255):02x}" for channel in channels)
+
+
+def mixed_colour(strokes: list[tuple[str, float, float]], x: float, y: float) -> str | None:
+    weighted = []
+    for colour, px, py in strokes:
+        distance = ((x-px)**2 + (y-py)**2) ** .5
+        if distance < MIX_RADIUS:
+            weighted.append(((1-distance/MIX_RADIUS)**2, _oklab(colour)))
+    if not weighted:
+        return None
+    total = sum(weight for weight, _ in weighted)
+    background = max(0, 1-total)
+    if background:
+        weighted.append((background, _oklab(MIX_BACKGROUND)))
+        total += background
+    return _from_oklab(*(sum(weight*lab[i] for weight, lab in weighted)/total for i in range(3)))
 
 
 def suggested_colours(palette: dict[str, str], seeds: list[tuple[str, Hct | None]],
@@ -184,10 +232,11 @@ def initial_image() -> Path | None:
 
 def export_palette(path: Path, image: Path | None, mode: str, variant: str,
                    colours: dict[str, str], recipe: str | None = None,
-                   custom_colours: list[str] | None = None):
+                   custom_colours: list[str] | None = None,
+                   mix_strokes: list[tuple[str, float, float]] | None = None):
     payload = {"image": str(image) if image else None, "mode": mode, "variant": variant,
                "recipe": recipe, "colours": colours,
-               "custom_colours": custom_colours or []}
+               "custom_colours": custom_colours or [], "mix_strokes": mix_strokes or []}
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
@@ -218,13 +267,23 @@ def load_palette(path: Path) -> dict:
         raise ValueError("Invalid My palette colours")
     if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{6}", value) for value in custom):
         raise ValueError("Invalid HEX colour in My palette")
+    strokes = data.get("mix_strokes", [])
+    if not isinstance(strokes, list) or len(strokes) > 64:
+        raise ValueError("Invalid mixing board")
+    for stroke in strokes:
+        if (not isinstance(stroke, (list, tuple)) or len(stroke) != 3
+                or not isinstance(stroke[0], str) or not re.fullmatch(r"[0-9a-fA-F]{6}", stroke[0])
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       or not math.isfinite(value) or not 0 <= value <= 10000 for value in stroke[1:])):
+            raise ValueError("Invalid colour spot in mixing board")
     image = data.get("image")
     if image is not None and not isinstance(image, str):
         raise ValueError("Invalid image path")
     return {"image": Path(image) if image else None, "mode": data["mode"],
             "variant": data["variant"], "recipe": recipe,
             "colours": {name: value.lower() for name, value in colours.items()},
-            "custom_colours": list(dict.fromkeys(value.lower() for value in custom))}
+            "custom_colours": list(dict.fromkeys(value.lower() for value in custom)),
+            "mix_strokes": [(colour.lower(), float(x), float(y)) for colour, x, y in strokes]}
 
 
 class PaletteApp(Gtk.Application):
@@ -244,6 +303,9 @@ class PaletteApp(Gtk.Application):
         self.active_role = "primary"
         self.custom_colours = []
         self.syncing_scales = False
+        self.mix_strokes = []
+        self.mixed_colour = None
+        self.dragged_stroke = None
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -386,6 +448,41 @@ class PaletteApp(Gtk.Application):
         self.suggestion_panel.append(self.suggestion_grid)
         self.suggestion_panel.set_visible(False)
         main.append(self.suggestion_panel)
+        self.mix_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.mix_panel.append(Gtk.Label(label="Mixing board", xalign=0, css_classes=["step"]))
+        self.mix_panel.append(Gtk.Label(label="Drag colours here. Move spots to mix; click the blend to sample.",
+            xalign=0, wrap=True, css_classes=["hint"]))
+        self.mix_canvas = Gtk.DrawingArea()
+        self.mix_canvas.set_content_height(210)
+        self.mix_canvas.set_hexpand(True)
+        self.mix_canvas.set_draw_func(self.draw_mix_canvas)
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop.connect("drop", self.drop_mix_colour)
+        self.mix_canvas.add_controller(drop)
+        click = Gtk.GestureClick()
+        click.connect("pressed", self.sample_mix_colour)
+        self.mix_canvas.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self.mix_drag_begin)
+        drag.connect("drag-update", self.mix_drag_update)
+        drag.connect("drag-end", self.mix_drag_end)
+        self.mix_canvas.add_controller(drag)
+        self.mix_panel.append(self.mix_canvas)
+        mix_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.mix_result = Gtk.Label(label="Click a blend to sample", xalign=0, hexpand=True)
+        mix_actions.append(self.mix_result)
+        assign_mix = Gtk.Button(label="Assign to role")
+        assign_mix.connect("clicked", self.assign_mixed_colour)
+        mix_actions.append(assign_mix)
+        save_mix = Gtk.Button(label="Keep colour")
+        save_mix.connect("clicked", self.save_mixed_colour)
+        mix_actions.append(save_mix)
+        clear_mix = Gtk.Button(label="Clear board")
+        clear_mix.connect("clicked", self.clear_mix_board)
+        mix_actions.append(clear_mix)
+        self.mix_panel.append(mix_actions)
+        self.mix_panel.set_visible(False)
+        main.append(self.mix_panel)
         self.custom_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.custom_panel.append(Gtk.Label(label="My palette · add any colours", xalign=0, css_classes=["step"]))
         custom_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -484,6 +581,10 @@ class PaletteApp(Gtk.Application):
         self.restoring = False
         self.palette = data["colours"]
         self.custom_colours = data["custom_colours"]
+        self.mix_strokes = data["mix_strokes"]
+        self.mixed_colour = None
+        self.mix_result.set_text("Click a blend to sample")
+        self.mix_canvas.queue_draw()
         self.invalid_values.clear()
         self.dirty = False
         self.last_selection = (0, self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
@@ -644,6 +745,7 @@ class PaletteApp(Gtk.Application):
     def toggle_edit(self, *_):
         editing = self.edit_mode.get_active()
         self.suggestion_panel.set_visible(editing)
+        self.mix_panel.set_visible(editing)
         self.custom_panel.set_visible(editing)
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
@@ -702,6 +804,7 @@ class PaletteApp(Gtk.Application):
             paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
             choose.set_child(paint)
             choose.connect("clicked", self.choose_suggestion, colour)
+            self.attach_colour_drag(choose, colour)
             row.append(choose)
             remove = Gtk.Button(label="×")
             remove.set_tooltip_text(f"Remove #{colour} from My palette")
@@ -726,6 +829,7 @@ class PaletteApp(Gtk.Application):
             paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
             button.set_child(paint)
             button.connect("clicked", self.choose_suggestion, colour)
+            self.attach_colour_drag(button, colour)
             self.suggestion_grid.insert(button, -1)
         self.select_role(None, self.active_role)
 
@@ -733,6 +837,85 @@ class PaletteApp(Gtk.Application):
         entry = self.edits.get(self.active_role)
         if entry is not None:
             entry.set_text("#" + colour)
+
+    def attach_colour_drag(self, button, colour):
+        source = Gtk.DragSource()
+        source.set_actions(Gdk.DragAction.COPY)
+        source.connect("prepare", lambda *_args, value=colour: Gdk.ContentProvider.new_for_value("#" + value))
+        button.add_controller(source)
+
+    def drop_mix_colour(self, _target, value, x, y):
+        if (not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+                or len(self.mix_strokes) >= 64):
+            return False
+        self.mix_strokes.append((value[1:].lower(), float(x), float(y)))
+        self.dirty = True
+        self.mix_canvas.queue_draw()
+        return True
+
+    def draw_mix_canvas(self, _area, cr, width, height):
+        step = 7
+        for y in range(0, height, step):
+            for x in range(0, width, step):
+                colour = mixed_colour(self.mix_strokes, x + step/2, y + step/2) or MIX_BACKGROUND
+                cr.set_source_rgb(*(int(colour[i:i+2], 16)/255 for i in (0, 2, 4)))
+                cr.rectangle(x, y, step, step)
+                cr.fill()
+        cr.set_source_rgb(.34, .42, .42)
+        cr.set_line_width(2)
+        cr.rectangle(1, 1, width-2, height-2)
+        cr.stroke()
+        for _colour, x, y in self.mix_strokes:
+            cr.set_source_rgba(.15, .2, .2, .7)
+            cr.arc(x, y, 3, 0, 6.2832)
+            cr.fill()
+
+    def mix_drag_begin(self, _gesture, x, y):
+        nearest = min(range(len(self.mix_strokes)),
+            key=lambda i: (self.mix_strokes[i][1]-x)**2 + (self.mix_strokes[i][2]-y)**2,
+            default=None)
+        if nearest is not None:
+            colour, px, py = self.mix_strokes[nearest]
+            if (px-x)**2 + (py-y)**2 <= 30**2:
+                self.dragged_stroke = (nearest, px, py)
+
+    def mix_drag_update(self, _gesture, dx, dy):
+        if self.dragged_stroke is None:
+            return
+        index, px, py = self.dragged_stroke
+        colour = self.mix_strokes[index][0]
+        x = max(0, min(self.mix_canvas.get_width(), px + dx))
+        y = max(0, min(self.mix_canvas.get_height(), py + dy))
+        self.mix_strokes[index] = (colour, x, y)
+        self.dirty = True
+        self.mix_canvas.queue_draw()
+
+    def mix_drag_end(self, *_):
+        self.dragged_stroke = None
+
+    def sample_mix_colour(self, _gesture, _presses, x, y):
+        colour = mixed_colour(self.mix_strokes, x, y)
+        if colour:
+            self.mixed_colour = colour
+            self.mix_result.set_text(f"Mixed #{colour} · for {self.active_role}")
+
+    def assign_mixed_colour(self, *_):
+        if self.mixed_colour:
+            self.choose_suggestion(None, self.mixed_colour)
+
+    def save_mixed_colour(self, *_):
+        if self.mixed_colour and self.mixed_colour not in self.custom_colours:
+            self.custom_colours.append(self.mixed_colour)
+            self.dirty = True
+            self.render_custom_colours()
+
+    def clear_mix_board(self, *_):
+        if self.mix_strokes:
+            self.mix_strokes.clear()
+            self.mixed_colour = None
+            self.mix_result.set_text("Click a blend to sample")
+            self.dirty = True
+            self.mix_canvas.queue_draw()
 
     def choose_harmony(self, *_):
         if getattr(self, "restoring", False):
@@ -813,7 +996,7 @@ class PaletteApp(Gtk.Application):
             return
         self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
             VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index],
-            list(self.custom_colours))
+            list(self.custom_colours), list(self.mix_strokes))
         dialog = Gtk.FileDialog(title="Export palette", initial_name="palette.json")
         dialog.save(self.window, None, self.export_chosen)
 
@@ -823,7 +1006,7 @@ class PaletteApp(Gtk.Application):
             export_palette(path, *self.export_snapshot)
             current = (self.image, ("dark", "light")[self.mode.get_selected()],
                 VARIANTS[self.variant.get_selected()], self.palette,
-                HARMONIES[self.harmony_index], self.custom_colours)
+                HARMONIES[self.harmony_index], self.custom_colours, self.mix_strokes)
             if current == self.export_snapshot:
                 self.dirty = False
             self.status.set_text("Palette exported.")

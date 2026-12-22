@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour
 
 
 class PaletteTest(unittest.TestCase):
@@ -32,7 +32,8 @@ class PaletteTest(unittest.TestCase):
                             signatures.add(tuple(result[role] for role in ("primary", "secondary", "tertiary", "surface")))
                 self.assertEqual(len(signatures), 9)
             output = Path(temp) / "palette.json"
-            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", ["a147ef", "35b98f"])
+            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", ["a147ef", "35b98f"],
+                           [("ff0000", 50.0, 60.0), ("0000ff", 55.0, 60.0)])
             data = json.loads(output.read_text())
             self.assertEqual(data["image"], str(image))
             self.assertEqual(data["colours"], palette)
@@ -42,7 +43,13 @@ class PaletteTest(unittest.TestCase):
             self.assertEqual(restored["image"], image)
             self.assertEqual(restored["colours"], palette)
             self.assertEqual(restored["custom_colours"], ["a147ef", "35b98f"])
+            self.assertEqual(restored["mix_strokes"], [("ff0000", 50.0, 60.0), ("0000ff", 55.0, 60.0)])
             data["colours"]["primary"] = "not-a-colour"
+            output.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                load_palette(output)
+            data["colours"]["primary"] = "abcdef"
+            data["mix_strokes"] = [["ffffff", -1, 20]]
             output.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 load_palette(output)
@@ -53,6 +60,12 @@ class PaletteTest(unittest.TestCase):
     def test_contrast_ratio(self):
         self.assertAlmostEqual(contrast_ratio("ffffff", "000000"), 21.0)
         self.assertAlmostEqual(contrast_ratio("123456", "123456"), 1.0)
+
+    def test_mixing_board(self):
+        self.assertIsNone(mixed_colour([], 50, 50))
+        self.assertEqual(mixed_colour([("ff0000", 50, 50)], 50, 50), "ff0000")
+        blend = mixed_colour([("ff0000", 50, 50), ("0000ff", 50, 50)], 50, 50)
+        self.assertNotIn(blend, ("ff0000", "0000ff"))
 
 
 if __name__ == "__main__":
