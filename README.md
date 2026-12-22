@@ -18,9 +18,14 @@ On Arch Linux, install the core dependencies with `sudo pacman -S gtk4 python-go
 python palette.py
 ```
 
-Choose an image, select one of nine recipes grouped as Modern, Medieval and Eccentric, then use **Fine tune colours** to edit a role. Drag colours from the photo suggestions or **My palette** onto the **Mixing board**; move spots to change their overlap, click a blend to sample it, then assign it to the selected role or keep it in My palette. Choose arbitrary source colours with the system picker and add them to My palette first. Hue/Chroma/Tone and HEX edit the selected role directly. Each role changes independently. The board uses digital OKLab blending, which approximates perceptual colour mixing rather than physical paint. **Export palette JSON** saves the current palette, recipe, My palette colours and mixing spots independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
+Choose an image and one of nine recipes grouped as Modern, Medieval and Eccentric. Open **Color Studio**, select a colour role, then preview a candidate in either tab:
 
-Use **Open saved palette JSON** to continue editing a previously exported palette. Invalid JSON or colour values are rejected before replacing the current palette. If the original image has moved, the saved colours still load; choose a new image before generating another recipe.
+- **Pick:** click or drag in the Chroma/Tone field, adjust Hue, enter a HEX value, or click a saved/image swatch.
+- **Mix:** choose colours A and B with the colour pickers or click swatches into the selected slot, then adjust the ratio. Mixing uses digital OKLab interpolation, not physical paint simulation.
+
+The original and candidate colours appear together. **Use colour for selected role** is the only action that changes that role; **Discard preview** and **Undo last role change** are available. Save candidate colours as reusable swatches. Other roles stay as they are. **Export palette JSON** saves the current palette, recipe and saved swatches independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
+
+Use **Open saved palette JSON** to continue editing a previously exported palette. Invalid JSON or colour values are rejected before replacing the current palette. Old mixing-board spots are retained in JSON and their source colours become saved swatches. If the original image has moved, the saved colours still load; choose a new image before generating another recipe.
 
 The GUI looks for the current Caelestia wallpaper first, then an image in `~/Pictures/Wallpapers` or `~/Pictures`. You can choose any other image from the GUI.
 

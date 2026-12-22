@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour, blend_hex
 
 
 class PaletteTest(unittest.TestCase):
@@ -66,6 +66,10 @@ class PaletteTest(unittest.TestCase):
         self.assertEqual(mixed_colour([("ff0000", 50, 50)], 50, 50), "ff0000")
         blend = mixed_colour([("ff0000", 50, 50), ("0000ff", 50, 50)], 50, 50)
         self.assertNotIn(blend, ("ff0000", "0000ff"))
+        self.assertEqual(blend_hex("ff0000", "0000ff", 0), "ff0000")
+        self.assertEqual(blend_hex("ff0000", "0000ff", 1), "0000ff")
+        self.assertEqual(blend_hex("ff0000", "0000ff", .25), blend_hex("0000ff", "ff0000", .75))
+        self.assertNotIn(blend_hex("ff0000", "0000ff", .5), ("ff0000", "0000ff"))
 
 
 if __name__ == "__main__":

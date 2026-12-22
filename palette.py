@@ -14,7 +14,7 @@ from datetime import datetime
 
 import gi
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Gdk, Gio, GLib, GObject
+from gi.repository import Gtk, Gdk, Gio, GLib
 
 from materialyoucolor.hct import Hct
 from materialyoucolor.dynamiccolor.material_dynamic_colors import MaterialDynamicColors
@@ -97,6 +97,17 @@ def mixed_colour(strokes: list[tuple[str, float, float]], x: float, y: float) ->
         weighted.append((background, _oklab(MIX_BACKGROUND)))
         total += background
     return _from_oklab(*(sum(weight*lab[i] for weight, lab in weighted)/total for i in range(3)))
+
+
+def blend_hex(first: str, second: str, ratio: float) -> str:
+    if not 0 <= ratio <= 1:
+        raise ValueError("Mix ratio must be between 0 and 1")
+    if ratio == 0:
+        return first.lower()
+    if ratio == 1:
+        return second.lower()
+    a, b = _oklab(first), _oklab(second)
+    return _from_oklab(*(a[i]*(1-ratio) + b[i]*ratio for i in range(3)))
 
 
 def suggested_colours(palette: dict[str, str], seeds: list[tuple[str, Hct | None]],
@@ -298,14 +309,13 @@ class PaletteApp(Gtk.Application):
         self.palette = None
         self.dirty = False
         self.pending_change = None
-        self.invalid_values = {}
-        self.syncing_picker = False
         self.active_role = "primary"
         self.custom_colours = []
-        self.syncing_scales = False
         self.mix_strokes = []
-        self.mixed_colour = None
-        self.dragged_stroke = None
+        self.candidate_colour = None
+        self.role_drafts = {}
+        self.undo_colour = None
+        self.syncing_studio = False
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -395,13 +405,28 @@ class PaletteApp(Gtk.Application):
         sidebar.append(advanced)
         sidebar.append(Gtk.Separator())
         sidebar.append(Gtk.Label(label="3 · MAKE IT YOURS", xalign=0, css_classes=["step"]))
-        self.edit_mode = Gtk.ToggleButton(label="Fine tune colours…")
+        self.edit_mode = Gtk.ToggleButton(label="Open Color Studio…")
         self.edit_mode.connect("toggled", self.toggle_edit)
         sidebar.append(self.edit_mode)
         self.show_all = Gtk.CheckButton(label="Show all colour roles")
-        self.show_all.connect("toggled", self.render_swatches)
+        self.show_all.connect("toggled", self.update_role_choices)
         self.show_all.set_visible(False)
         sidebar.append(self.show_all)
+        studio_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.studio_actions = studio_actions
+        discard = Gtk.Button(label="Discard preview")
+        discard.connect("clicked", self.discard_candidate)
+        studio_actions.append(discard)
+        undo = Gtk.Button(label="Undo last role change")
+        undo.connect("clicked", self.undo_last_colour)
+        studio_actions.append(undo)
+        use_colour = Gtk.Button(label="Use colour for selected role", hexpand=True)
+        use_colour.add_css_class("apply-button")
+        use_colour.connect("clicked", self.use_candidate)
+        studio_actions.append(use_colour)
+        self.use_colour_button = use_colour
+        studio_actions.set_visible(False)
+        outer.append(studio_actions)
         actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         outer.append(actions)
         export = Gtk.Button(label="Export palette JSON…", hexpand=True)
@@ -438,80 +463,9 @@ class PaletteApp(Gtk.Application):
         main.append(self.sample)
         self.contrast = Gtk.Label(xalign=0)
         main.append(self.contrast)
-        self.suggestion_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.suggestion_label = Gtk.Label(xalign=0, css_classes=["step"])
-        self.suggestion_panel.append(self.suggestion_label)
-        self.suggestion_grid = Gtk.FlowBox(column_spacing=4, row_spacing=4,
-            selection_mode=Gtk.SelectionMode.NONE)
-        self.suggestion_grid.set_min_children_per_line(6)
-        self.suggestion_grid.set_max_children_per_line(8)
-        self.suggestion_panel.append(self.suggestion_grid)
-        self.suggestion_panel.set_visible(False)
-        main.append(self.suggestion_panel)
-        self.mix_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.mix_panel.append(Gtk.Label(label="Mixing board", xalign=0, css_classes=["step"]))
-        self.mix_panel.append(Gtk.Label(label="Drag colours here. Move spots to mix; click the blend to sample.",
-            xalign=0, wrap=True, css_classes=["hint"]))
-        self.mix_canvas = Gtk.DrawingArea()
-        self.mix_canvas.set_content_height(210)
-        self.mix_canvas.set_hexpand(True)
-        self.mix_canvas.set_draw_func(self.draw_mix_canvas)
-        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
-        drop.connect("drop", self.drop_mix_colour)
-        self.mix_canvas.add_controller(drop)
-        click = Gtk.GestureClick()
-        click.connect("pressed", self.sample_mix_colour)
-        self.mix_canvas.add_controller(click)
-        drag = Gtk.GestureDrag()
-        drag.connect("drag-begin", self.mix_drag_begin)
-        drag.connect("drag-update", self.mix_drag_update)
-        drag.connect("drag-end", self.mix_drag_end)
-        self.mix_canvas.add_controller(drag)
-        self.mix_panel.append(self.mix_canvas)
-        mix_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.mix_result = Gtk.Label(label="Click a blend to sample", xalign=0, hexpand=True)
-        mix_actions.append(self.mix_result)
-        assign_mix = Gtk.Button(label="Assign to role")
-        assign_mix.connect("clicked", self.assign_mixed_colour)
-        mix_actions.append(assign_mix)
-        save_mix = Gtk.Button(label="Keep colour")
-        save_mix.connect("clicked", self.save_mixed_colour)
-        mix_actions.append(save_mix)
-        clear_mix = Gtk.Button(label="Clear board")
-        clear_mix.connect("clicked", self.clear_mix_board)
-        mix_actions.append(clear_mix)
-        self.mix_panel.append(mix_actions)
-        self.mix_panel.set_visible(False)
-        main.append(self.mix_panel)
-        self.custom_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.custom_panel.append(Gtk.Label(label="My palette · add any colours", xalign=0, css_classes=["step"]))
-        custom_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.custom_picker = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
-        self.custom_picker.set_tooltip_text("Choose a colour to add")
-        custom_actions.append(self.custom_picker)
-        add_colour = Gtk.Button(label="Add chosen colour")
-        add_colour.connect("clicked", self.add_custom_colour)
-        custom_actions.append(add_colour)
-        self.custom_panel.append(custom_actions)
-        self.custom_grid = Gtk.FlowBox(column_spacing=4, row_spacing=4,
-            selection_mode=Gtk.SelectionMode.NONE)
-        self.custom_grid.set_min_children_per_line(4)
-        self.custom_grid.set_max_children_per_line(8)
-        self.custom_panel.append(self.custom_grid)
-        self.custom_panel.append(Gtk.Label(label="Tune selected role", xalign=0, css_classes=["step"]))
-        self.hct_scales = {}
-        for label, maximum in (("Hue", 360), ("Chroma", 150), ("Tone", 100)):
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.append(Gtk.Label(label=label, width_chars=7, xalign=0))
-            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, maximum, 1)
-            scale.set_hexpand(True)
-            scale.set_draw_value(True)
-            scale.connect("value-changed", self.hct_changed)
-            row.append(scale)
-            self.custom_panel.append(row)
-            self.hct_scales[label] = scale
-        self.custom_panel.set_visible(False)
-        main.append(self.custom_panel)
+        self.studio = self.build_color_studio()
+        self.studio.set_visible(False)
+        main.append(self.studio)
         self.preview = Gtk.Picture()
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_can_shrink(True)
@@ -529,18 +483,343 @@ class PaletteApp(Gtk.Application):
         self.swatches.set_valign(Gtk.Align.START)
         self.swatches.set_vexpand(False)
         main.append(self.swatches)
-        self.edits = {}
         self.refresh()
         self.window.present()
         GLib.timeout_add(250, self.update_layout)
 
+    def build_color_studio(self):
+        studio = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        studio.append(Gtk.Label(label="Color Studio · choose a role, preview a colour, then use it", xalign=0,
+                                css_classes=["step"]))
+        self.role_picker = Gtk.DropDown.new_from_strings(["primary"])
+        self.role_picker.connect("notify::selected", self.role_picker_changed)
+        studio.append(self.role_picker)
+        body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        studio.append(body)
+        self.studio_body = body
+        self.role_rail = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.role_rail.connect("row-selected", self.role_rail_changed)
+        role_scroll = Gtk.ScrolledWindow()
+        role_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        role_scroll.set_min_content_width(190)
+        role_scroll.set_max_content_height(410)
+        role_scroll.set_child(self.role_rail)
+        body.append(role_scroll)
+        self.role_rail_scroll = role_scroll
+        editor = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True)
+        body.append(editor)
+        self.studio_editor = editor
+        self.studio_stack = Gtk.Stack()
+        self.studio_stack.set_vhomogeneous(False)
+        switcher = Gtk.StackSwitcher(stack=self.studio_stack)
+        editor.append(switcher)
+        editor.append(self.studio_stack)
+        pick = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.studio_stack.add_titled(pick, "pick", "Pick")
+        self.color_field = Gtk.DrawingArea()
+        self.color_field.set_content_height(190)
+        self.color_field.set_hexpand(True)
+        self.color_field.set_tooltip_text("Horizontal: chroma. Vertical: tone. Click or drag to preview.")
+        self.color_field.set_draw_func(self.draw_color_field)
+        field_click = Gtk.GestureClick()
+        field_click.connect("pressed", self.color_field_pressed)
+        self.color_field.add_controller(field_click)
+        field_drag = Gtk.GestureDrag()
+        field_drag.connect("drag-begin", self.color_field_drag_begin)
+        field_drag.connect("drag-update", self.color_field_drag_update)
+        self.color_field.add_controller(field_drag)
+        pick.append(self.color_field)
+        hue_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hue_row.append(Gtk.Label(label="Hue", width_chars=5, xalign=0))
+        self.studio_hue = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 359, 1)
+        self.studio_hue.set_hexpand(True)
+        self.studio_hue.connect("value-changed", self.studio_hue_changed)
+        hue_row.append(self.studio_hue)
+        pick.append(hue_row)
+        mix = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.studio_stack.add_titled(mix, "mix", "Mix")
+        self.mix_a = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
+        self.mix_b = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
+        source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        source_row.append(Gtk.Label(label="A"))
+        source_row.append(self.mix_a)
+        source_row.append(Gtk.Label(label="B"))
+        source_row.append(self.mix_b)
+        self.mix_source = Gtk.DropDown.new_from_strings(("Swatches → A", "Swatches → B"))
+        source_row.append(self.mix_source)
+        mix.append(source_row)
+        mix.append(Gtk.Label(label="Choose A and B here, or click a swatch for the selected slot.",
+                             xalign=0, wrap=True, css_classes=["hint"]))
+        self.mix_ratio = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+        self.mix_ratio.set_value(50)
+        mix.append(self.mix_ratio)
+        self.mix_result_label = Gtk.Label(xalign=0)
+        mix.append(self.mix_result_label)
+        for picker in (self.mix_a, self.mix_b):
+            picker.connect("notify::rgba", self.mix_ratio_changed)
+        self.mix_ratio.connect("value-changed", self.mix_ratio_changed)
+        self.studio_stack.connect("notify::visible-child-name", self.mix_ratio_changed)
+        compare = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.original_chip = Gtk.DrawingArea()
+        self.candidate_chip = Gtk.DrawingArea()
+        for chip in (self.original_chip, self.candidate_chip):
+            chip.set_size_request(70, 38)
+            compare.append(chip)
+        self.studio_hex = Gtk.Entry()
+        self.studio_hex.set_width_chars(9)
+        self.studio_hex.connect("changed", self.studio_hex_changed)
+        compare.append(self.studio_hex)
+        self.studio_values = Gtk.Label(xalign=0, hexpand=True)
+        compare.append(self.studio_values)
+        editor.append(compare)
+        self.studio_contrast = Gtk.Label(xalign=0)
+        editor.append(self.studio_contrast)
+        saved = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        saved.append(Gtk.Label(label="Saved swatches · click to preview", xalign=0, css_classes=["step"]))
+        self.studio_saved = Gtk.FlowBox(column_spacing=4, row_spacing=4, selection_mode=Gtk.SelectionMode.NONE)
+        saved.append(self.studio_saved)
+        save_button = Gtk.Button(label="Save candidate as swatch")
+        save_button.connect("clicked", self.save_candidate)
+        saved.append(save_button)
+        editor.append(saved)
+        photo = Gtk.Expander(label="Colours from image and recipe")
+        self.studio_suggestions = Gtk.FlowBox(column_spacing=4, row_spacing=4,
+            selection_mode=Gtk.SelectionMode.NONE)
+        photo.set_child(self.studio_suggestions)
+        editor.append(photo)
+        self.update_role_choices()
+        return studio
+
+    def update_role_choices(self, *_):
+        roles = (sorted(self.palette) if self.show_all.get_active() else
+                 [name for name in SWATCHES if self.palette is None or name in self.palette])
+        if not roles:
+            roles = ["primary"]
+        self.role_names = roles
+        if self.active_role not in roles:
+            self.active_role = roles[0]
+        if not hasattr(self, "role_picker"):
+            return
+        self.syncing_studio = True
+        self.role_picker.set_model(Gtk.StringList.new(roles))
+        self.role_picker.set_selected(roles.index(self.active_role))
+        while row := self.role_rail.get_first_child():
+            self.role_rail.remove(row)
+        for name in roles:
+            row = Gtk.ListBoxRow()
+            row.set_name(name)
+            row_content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+            if self.palette and name in self.palette:
+                rgba = Gdk.RGBA(); rgba.parse("#" + self.palette[name])
+                chip = Gtk.DrawingArea()
+                chip.set_size_request(17,17)
+                chip.set_draw_func(lambda _a,cr,w,h,c=rgba: (cr.set_source_rgb(c.red,c.green,c.blue),cr.rectangle(0,0,w,h),cr.fill()))
+                row_content.append(chip)
+            row_content.append(Gtk.Label(label=name, xalign=0))
+            row.set_child(row_content)
+            self.role_rail.append(row)
+            if name == self.active_role:
+                self.role_rail.select_row(row)
+        self.syncing_studio = False
+        self.refresh_studio()
+
+    def role_picker_changed(self, *_):
+        if not self.syncing_studio and self.role_picker.get_selected() < len(self.role_names):
+            self.select_studio_role(self.role_names[self.role_picker.get_selected()])
+
+    def role_rail_changed(self, _list, row):
+        if row is not None and not self.syncing_studio:
+            self.select_studio_role(row.get_name())
+
+    def select_studio_role(self, role):
+        if self.palette is None or role not in self.palette:
+            return
+        if self.candidate_colour and self.active_role in self.palette:
+            if self.candidate_colour != self.palette[self.active_role]:
+                self.role_drafts[self.active_role] = self.candidate_colour
+        self.active_role = role
+        self.candidate_colour = self.role_drafts.get(role, self.palette[role])
+        self.syncing_studio = True
+        if role in self.role_names:
+            self.role_picker.set_selected(self.role_names.index(role))
+            row = self.role_rail.get_first_child()
+            while row:
+                if row.get_name() == role:
+                    self.role_rail.select_row(row)
+                    break
+                row = row.get_next_sibling()
+        self.syncing_studio = False
+        self.refresh_studio()
+
+    def refresh_studio(self):
+        if not hasattr(self, "studio_hex") or not self.palette or self.active_role not in self.palette:
+            return
+        if not self.candidate_colour:
+            self.candidate_colour = self.palette[self.active_role]
+        current = self.palette[self.active_role]
+        candidate = self.candidate_colour
+        self.syncing_studio = True
+        self.studio_hex.remove_css_class("error")
+        self.studio_hex.set_text("#" + candidate)
+        hct = Hct.from_int(0xff000000 | int(candidate, 16))
+        self.studio_hue.set_value(hct.hue)
+        self.syncing_studio = False
+        self.studio_values.set_text(f"H {hct.hue:.0f} · C {hct.chroma:.0f} · T {hct.tone:.0f}")
+        pairs = {"primary": "onPrimary", "onPrimary": "primary", "secondary": "onSecondary",
+                 "onSecondary": "secondary", "tertiary": "onTertiary", "onTertiary": "tertiary",
+                 "surface": "onSurface", "onSurface": "surface"}
+        pair = pairs.get(self.active_role)
+        if pair and pair in self.palette:
+            ratio = contrast_ratio(candidate, self.palette[pair])
+            self.studio_contrast.set_text(f"Contrast with {pair}: {ratio:.1f}:1" +
+                                          (" · low for text" if ratio < 4.5 else ""))
+        else:
+            self.studio_contrast.set_text(f"Current #{current} → Preview #{candidate}")
+        for chip, value in ((self.original_chip, current), (self.candidate_chip, candidate)):
+            rgba = Gdk.RGBA()
+            rgba.parse("#" + value)
+            chip.set_tooltip_text(("Current" if chip is self.original_chip else "Candidate") + f" #{value}")
+            chip.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgb(c.red,c.green,c.blue), cr.rectangle(0,0,w,h), cr.fill()))
+            chip.queue_draw()
+        self.color_field.queue_draw()
+        self.use_colour_button.set_sensitive(candidate != current)
+
+    def set_candidate(self, colour):
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", colour):
+            return
+        self.candidate_colour = colour.lower()
+        if self.palette and self.candidate_colour != self.palette[self.active_role]:
+            self.role_drafts[self.active_role] = self.candidate_colour
+        else:
+            self.role_drafts.pop(self.active_role, None)
+        self.refresh_studio()
+
+    def studio_hex_changed(self, entry):
+        if self.syncing_studio:
+            return
+        value = entry.get_text().lstrip("#")
+        if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
+            entry.add_css_class("error")
+            self.use_colour_button.set_sensitive(False)
+            return
+        entry.remove_css_class("error")
+        self.set_candidate(value)
+
+    def studio_hue_changed(self, scale):
+        if self.syncing_studio or not self.candidate_colour:
+            return
+        hct = Hct.from_int(0xff000000 | int(self.candidate_colour, 16))
+        self.set_candidate(hct_hex(scale.get_value(), hct.chroma, hct.tone))
+
+    def draw_color_field(self, _area, cr, width, height):
+        hue = round(self.studio_hue.get_value())
+        key = (hue,width,height)
+        if key != getattr(self,"field_cells_key",None):
+            step = 8
+            self.field_cells = []
+            for y in range(0,height,step):
+                for x in range(0,width,step):
+                    colour = hct_hex(hue,(x+step/2)/max(width,1)*120,
+                                     100-(y+step/2)/max(height,1)*100)
+                    self.field_cells.append((x,y,step,tuple(int(colour[i:i+2],16)/255 for i in (0,2,4))))
+            self.field_cells_key = key
+        for x,y,step,rgb in self.field_cells:
+            cr.set_source_rgb(*rgb)
+            cr.rectangle(x,y,step,step)
+            cr.fill()
+        if self.candidate_colour:
+            hct = Hct.from_int(0xff000000 | int(self.candidate_colour,16))
+            x = min(width-5,hct.chroma/120*width)
+            y = min(height-5,(100-hct.tone)/100*height)
+            cr.set_source_rgb(0,0,0)
+            cr.set_line_width(4)
+            cr.arc(x,y,6,0,6.2832)
+            cr.stroke()
+            cr.set_source_rgb(1,1,1)
+            cr.set_line_width(2)
+            cr.arc(x,y,6,0,6.2832)
+            cr.stroke()
+
+    def color_field_pressed(self, _gesture, _presses, x, y):
+        self.color_field_pick(x,y)
+
+    def color_field_drag_begin(self, _gesture, x, y):
+        self.field_drag_start = (x,y)
+        self.color_field_pick(x,y)
+
+    def color_field_drag_update(self, _gesture, dx, dy):
+        x,y = self.field_drag_start
+        self.color_field_pick(x+dx,y+dy)
+
+    def color_field_pick(self, x, y):
+        width, height = max(1,self.color_field.get_width()), max(1,self.color_field.get_height())
+        chroma = max(0,min(120,x/width*120))
+        tone = max(0,min(100,100-y/height*100))
+        self.set_candidate(hct_hex(self.studio_hue.get_value(),chroma,tone))
+
+    def mix_ratio_changed(self, *_):
+        if self.syncing_studio or not self.palette:
+            return
+        def value(picker):
+            rgba=picker.get_rgba()
+            return "".join(f"{round(channel*255):02x}" for channel in (rgba.red,rgba.green,rgba.blue))
+        colour = blend_hex(value(self.mix_a),value(self.mix_b),self.mix_ratio.get_value()/100)
+        self.mix_result_label.set_text(f"A {100-self.mix_ratio.get_value():.0f}% + B {self.mix_ratio.get_value():.0f}% → #{colour}")
+        if self.studio_stack.get_visible_child_name() == "mix":
+            self.set_candidate(colour)
+
+    def use_candidate(self, *_):
+        if not self.palette or not self.candidate_colour or self.studio_hex.has_css_class("error"):
+            return
+        role = self.active_role
+        previous = self.palette[role]
+        if previous == self.candidate_colour:
+            return
+        self.undo_colour = (role,previous)
+        self.palette[role] = self.candidate_colour
+        self.role_drafts.pop(role,None)
+        self.dirty = True
+        self.update_sample()
+        self.render_swatches()
+        self.update_role_choices()
+        self.refresh_studio()
+
+    def discard_candidate(self, *_):
+        if self.palette:
+            self.role_drafts.pop(self.active_role,None)
+            self.candidate_colour = self.palette[self.active_role]
+            self.refresh_studio()
+
+    def undo_last_colour(self, *_):
+        if self.undo_colour and self.palette:
+            role, colour = self.undo_colour
+            self.palette[role] = colour
+            self.undo_colour = None
+            self.role_drafts.pop(role,None)
+            if role == self.active_role:
+                self.candidate_colour = colour
+            self.dirty = True
+            self.update_sample()
+            self.render_swatches()
+            self.update_role_choices()
+            self.refresh_studio()
+
+    def save_candidate(self, *_):
+        if self.candidate_colour and self.candidate_colour not in self.custom_colours:
+            self.custom_colours.append(self.candidate_colour)
+            self.dirty = True
+            self.render_studio_sources()
+
     def update_layout(self):
-        narrow = self.window.get_width() < 800
+        narrow = self.window.get_width() < 950
         if narrow != getattr(self, "last_narrow", None):
             self.content.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
             self.content.reorder_child_after(self.main if narrow else self.sidebar_panel, None)
             self.image_frame.set_visible(not narrow and not self.edit_mode.get_active())
             self.hint.set_visible(not narrow)
+            self.studio_body.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+            self.role_picker.set_visible(narrow)
+            self.role_rail_scroll.set_visible(not narrow)
             self.last_narrow = narrow
         return True
 
@@ -581,11 +860,13 @@ class PaletteApp(Gtk.Application):
         self.restoring = False
         self.palette = data["colours"]
         self.custom_colours = data["custom_colours"]
+        self.candidate_colour = None
+        self.role_drafts.clear()
+        self.undo_colour = None
         self.mix_strokes = data["mix_strokes"]
-        self.mixed_colour = None
-        self.mix_result.set_text("Click a blend to sample")
-        self.mix_canvas.queue_draw()
-        self.invalid_values.clear()
+        for colour, _x, _y in self.mix_strokes:
+            if colour not in self.custom_colours and len(self.custom_colours) < 256:
+                self.custom_colours.append(colour)
         self.dirty = False
         self.last_selection = (0, self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
         self.path_label.set_text(self.image.name if self.image else "Choose an image")
@@ -593,8 +874,9 @@ class PaletteApp(Gtk.Application):
         if self.image:
             self.preview.set_file(Gio.File.new_for_path(str(self.image)))
         self.recipe_hint.set_text(RECIPE_HINTS[self.harmony_index])
-        self.render_suggestions()
         self.render_swatches()
+        self.update_role_choices()
+        self.render_studio_sources()
         self.update_sample()
         self.status.set_text(f"Opened {path.name}. Source image unavailable; choose a new image before generating another recipe."
             if source_missing else f"Opened {path.name}. Ready to edit or export.")
@@ -619,7 +901,7 @@ class PaletteApp(Gtk.Application):
             self.status.set_text(f"Cannot read image: {exc}")
 
     def confirm_discard(self, action):
-        if not self.dirty:
+        if not self.dirty and not self.role_drafts and not self.studio_hex.has_css_class("error"):
             action()
             return
         dialog = Gtk.AlertDialog(message="Discard your colour edits?",
@@ -669,12 +951,23 @@ class PaletteApp(Gtk.Application):
             clusters = [colour for _, colour in self.seeds if colour is not None]
             self.palette = harmonize(base, HARMONIES[self.harmony_index], mode, clusters)
             self.dirty = False
-            self.invalid_values.clear()
+            self.candidate_colour = None
+            self.role_drafts.clear()
+            self.undo_colour = None
             self.last_selection = (self.seed_picker.get_selected(), self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
             self.preview.set_file(Gio.File.new_for_path(str(self.image)))
             self.recipe_hint.set_text(RECIPE_HINTS[self.harmony_index])
-            self.render_suggestions()
             self.render_swatches()
+            self.update_role_choices()
+            self.render_studio_sources()
+            if not getattr(self, "mix_initialised", False):
+                self.syncing_studio = True
+                for picker, value in ((self.mix_a, self.palette["primary"]),
+                                      (self.mix_b, self.palette["secondary"])):
+                    rgba = Gdk.RGBA(); rgba.parse("#" + value); picker.set_rgba(rgba)
+                self.syncing_studio = False
+                self.mix_initialised = True
+            self.mix_ratio_changed()
             self.update_sample()
             self.status.set_text("Preview only. Export JSON or apply to Caelestia.")
         except Exception as exc:
@@ -701,221 +994,73 @@ class PaletteApp(Gtk.Application):
             return
         while child := self.swatches.get_first_child():
             self.swatches.remove(child)
-        self.edits = {}
-        names = (sorted(self.palette) if self.show_all.get_active() else SWATCHES) if self.edit_mode.get_active() else ("primary", "secondary", "tertiary", "surface", "onSurface")
-        if self.active_role not in names:
-            self.active_role = names[0]
-        for name in names:
+        for name in ("primary", "secondary", "tertiary", "surface", "onSurface"):
             colour = self.palette[name]
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             box.add_css_class("palette-card")
-            box.set_valign(Gtk.Align.START)
             paint = Gtk.DrawingArea()
             paint.set_size_request(105, 42)
-            rgba = Gdk.RGBA()
-            rgba.parse("#" + colour)
-            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
-            paint.set_visible(not self.edit_mode.get_active())
+            rgba = Gdk.RGBA(); rgba.parse("#" + colour)
+            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgb(c.red,c.green,c.blue), cr.rectangle(0,0,w,h), cr.fill()))
             box.append(paint)
-            role_button = Gtk.Button(label=name)
-            role_button.set_has_frame(False)
-            role_button.connect("clicked", self.select_role, name)
-            box.append(role_button)
-            picker = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
-            picker.set_rgba(rgba)
-            picker.set_size_request(105, 42)
-            picker.set_tooltip_text(f"Pick {name} colour")
-            picker.set_visible(self.edit_mode.get_active())
-            box.append(picker)
-            entry = Gtk.Entry(text=self.invalid_values.get(name, "#" + colour))
-            entry.set_width_chars(9)
-            entry.connect("changed", self.edit_colour, name, paint, picker)
-            focus = Gtk.EventControllerFocus()
-            focus.connect("enter", lambda _focus, role=name: self.select_role(None, role))
-            entry.add_controller(focus)
-            entry.set_visible(self.edit_mode.get_active())
-            picker.connect("notify::rgba", self.picker_changed, entry)
-            if name in self.invalid_values:
-                entry.add_css_class("error")
-            box.append(entry)
-            self.edits[name] = entry
+            box.append(Gtk.Label(label=name))
             self.swatches.insert(box, -1)
-        self.select_role(None, self.active_role)
 
     def toggle_edit(self, *_):
         editing = self.edit_mode.get_active()
-        self.suggestion_panel.set_visible(editing)
-        self.mix_panel.set_visible(editing)
-        self.custom_panel.set_visible(editing)
+        self.studio.set_visible(editing)
+        self.studio_actions.set_visible(editing)
+        self.sample.set_visible(not editing)
+        self.contrast.set_visible(not editing)
+        self.swatches.set_visible(not editing)
+        self.palette_heading.set_visible(not editing)
+        self.main_heading.set_visible(not editing)
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
-        self.main_heading.set_text("Fine tune each colour" if editing else "Preview")
-        self.palette_heading.set_text("Pick a colour or edit its HEX value" if editing else "Palette colours")
-        self.edit_mode.set_label("← Back to preview" if editing else "Fine tune colours…")
+        self.edit_mode.set_label("← Back to preview" if editing else "Open Color Studio…")
         self.render_swatches()
-
-    def select_role(self, _button, role):
-        self.active_role = role
-        self.suggestion_label.set_text(f"Suggested colours for {role} · choose one below")
-        self.update_hct_scales()
-        self.render_custom_colours()
-
-    def update_hct_scales(self):
-        if not self.palette or self.active_role not in self.palette:
-            return
-        colour = Hct.from_int(0xff000000 | int(self.palette[self.active_role], 16))
-        self.syncing_scales = True
-        for label, value in (("Hue", colour.hue), ("Chroma", colour.chroma), ("Tone", colour.tone)):
-            self.hct_scales[label].set_value(value)
-        self.syncing_scales = False
-
-    def hct_changed(self, *_):
-        if self.syncing_scales or not self.edit_mode.get_active():
-            return
-        entry = self.edits.get(self.active_role)
-        if entry is not None:
-            entry.set_text("#" + hct_hex(self.hct_scales["Hue"].get_value(),
-                self.hct_scales["Chroma"].get_value(), self.hct_scales["Tone"].get_value()))
-
-    def add_custom_colour(self, *_):
-        rgba = self.custom_picker.get_rgba()
-        value = "".join(f"{round(channel * 255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
-        if value not in self.custom_colours:
-            self.custom_colours.append(value)
-            self.dirty = True
-            self.render_custom_colours()
 
     def remove_custom_colour(self, _button, colour):
         self.custom_colours.remove(colour)
         self.dirty = True
-        self.render_custom_colours()
+        self.render_studio_sources()
 
-    def render_custom_colours(self):
-        while child := self.custom_grid.get_first_child():
-            self.custom_grid.remove(child)
+    def render_studio_sources(self):
+        if not hasattr(self, "studio_saved") or not self.palette:
+            return
+        for grid in (self.studio_saved, self.studio_suggestions):
+            while child := grid.get_first_child():
+                grid.remove(child)
         for colour in self.custom_colours:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-            choose = Gtk.Button(label="■")
-            choose.set_tooltip_text(f"Assign #{colour} to {self.active_role}")
-            rgba = Gdk.RGBA()
-            rgba.parse("#" + colour)
-            paint = Gtk.DrawingArea()
-            paint.set_size_request(28, 28)
-            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
-            choose.set_child(paint)
-            choose.connect("clicked", self.choose_suggestion, colour)
-            self.attach_colour_drag(choose, colour)
-            row.append(choose)
+            row.append(self.studio_swatch(colour, f"Saved #{colour}"))
             remove = Gtk.Button(label="×")
-            remove.set_tooltip_text(f"Remove #{colour} from My palette")
+            remove.set_tooltip_text(f"Remove saved #{colour}")
             remove.connect("clicked", self.remove_custom_colour, colour)
             row.append(remove)
-            self.custom_grid.insert(row, -1)
-
-    def render_suggestions(self):
-        while child := self.suggestion_grid.get_first_child():
-            self.suggestion_grid.remove(child)
-        if not self.palette:
-            return
+            self.studio_saved.insert(row, -1)
         mode = ("dark", "light")[self.mode.get_selected()]
         for label, colour in suggested_colours(self.palette, self.seeds, mode):
-            button = Gtk.Button()
-            button.set_size_request(34, 34)
-            button.set_tooltip_text(f"{label}: #{colour}")
-            paint = Gtk.DrawingArea()
-            paint.set_size_request(26, 26)
-            rgba = Gdk.RGBA()
-            rgba.parse("#" + colour)
-            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
-            button.set_child(paint)
-            button.connect("clicked", self.choose_suggestion, colour)
-            self.attach_colour_drag(button, colour)
-            self.suggestion_grid.insert(button, -1)
-        self.select_role(None, self.active_role)
+            self.studio_suggestions.insert(self.studio_swatch(colour, label), -1)
 
-    def choose_suggestion(self, _button, colour):
-        entry = self.edits.get(self.active_role)
-        if entry is not None:
-            entry.set_text("#" + colour)
+    def studio_swatch(self, colour, label):
+        button = Gtk.Button()
+        button.set_tooltip_text(f"{label}: #{colour}")
+        paint = Gtk.DrawingArea()
+        paint.set_size_request(27,27)
+        rgba = Gdk.RGBA(); rgba.parse("#" + colour)
+        paint.set_draw_func(lambda _a,cr,w,h,c=rgba: (cr.set_source_rgb(c.red,c.green,c.blue),cr.rectangle(0,0,w,h),cr.fill()))
+        button.set_child(paint)
+        button.connect("clicked", self.studio_swatch_clicked, colour)
+        return button
 
-    def attach_colour_drag(self, button, colour):
-        source = Gtk.DragSource()
-        source.set_actions(Gdk.DragAction.COPY)
-        source.connect("prepare", lambda *_args, value=colour: Gdk.ContentProvider.new_for_value("#" + value))
-        button.add_controller(source)
-
-    def drop_mix_colour(self, _target, value, x, y):
-        if (not isinstance(value, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", value)
-                or len(self.mix_strokes) >= 64):
-            return False
-        self.mix_strokes.append((value[1:].lower(), float(x), float(y)))
-        self.dirty = True
-        self.mix_canvas.queue_draw()
-        return True
-
-    def draw_mix_canvas(self, _area, cr, width, height):
-        step = 7
-        for y in range(0, height, step):
-            for x in range(0, width, step):
-                colour = mixed_colour(self.mix_strokes, x + step/2, y + step/2) or MIX_BACKGROUND
-                cr.set_source_rgb(*(int(colour[i:i+2], 16)/255 for i in (0, 2, 4)))
-                cr.rectangle(x, y, step, step)
-                cr.fill()
-        cr.set_source_rgb(.34, .42, .42)
-        cr.set_line_width(2)
-        cr.rectangle(1, 1, width-2, height-2)
-        cr.stroke()
-        for _colour, x, y in self.mix_strokes:
-            cr.set_source_rgba(.15, .2, .2, .7)
-            cr.arc(x, y, 3, 0, 6.2832)
-            cr.fill()
-
-    def mix_drag_begin(self, _gesture, x, y):
-        nearest = min(range(len(self.mix_strokes)),
-            key=lambda i: (self.mix_strokes[i][1]-x)**2 + (self.mix_strokes[i][2]-y)**2,
-            default=None)
-        if nearest is not None:
-            colour, px, py = self.mix_strokes[nearest]
-            if (px-x)**2 + (py-y)**2 <= 30**2:
-                self.dragged_stroke = (nearest, px, py)
-
-    def mix_drag_update(self, _gesture, dx, dy):
-        if self.dragged_stroke is None:
-            return
-        index, px, py = self.dragged_stroke
-        colour = self.mix_strokes[index][0]
-        x = max(0, min(self.mix_canvas.get_width(), px + dx))
-        y = max(0, min(self.mix_canvas.get_height(), py + dy))
-        self.mix_strokes[index] = (colour, x, y)
-        self.dirty = True
-        self.mix_canvas.queue_draw()
-
-    def mix_drag_end(self, *_):
-        self.dragged_stroke = None
-
-    def sample_mix_colour(self, _gesture, _presses, x, y):
-        colour = mixed_colour(self.mix_strokes, x, y)
-        if colour:
-            self.mixed_colour = colour
-            self.mix_result.set_text(f"Mixed #{colour} · for {self.active_role}")
-
-    def assign_mixed_colour(self, *_):
-        if self.mixed_colour:
-            self.choose_suggestion(None, self.mixed_colour)
-
-    def save_mixed_colour(self, *_):
-        if self.mixed_colour and self.mixed_colour not in self.custom_colours:
-            self.custom_colours.append(self.mixed_colour)
-            self.dirty = True
-            self.render_custom_colours()
-
-    def clear_mix_board(self, *_):
-        if self.mix_strokes:
-            self.mix_strokes.clear()
-            self.mixed_colour = None
-            self.mix_result.set_text("Click a blend to sample")
-            self.dirty = True
-            self.mix_canvas.queue_draw()
+    def studio_swatch_clicked(self, _button, colour):
+        if self.studio_stack.get_visible_child_name() == "mix":
+            picker = self.mix_a if self.mix_source.get_selected() == 0 else self.mix_b
+            rgba = Gdk.RGBA(); rgba.parse("#" + colour)
+            picker.set_rgba(rgba)
+        else:
+            self.set_candidate(colour)
 
     def choose_harmony(self, *_):
         if getattr(self, "restoring", False):
@@ -923,41 +1068,15 @@ class PaletteApp(Gtk.Application):
         self.harmony_index = self.harmony_picker.get_selected()
         self.request_refresh()
 
-    def picker_changed(self, picker, _param, entry):
-        if self.syncing_picker:
-            return
-        rgba = picker.get_rgba()
-        value = "#" + "".join(f"{round(channel * 255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
-        entry.set_text(value)
-
-    def edit_colour(self, entry, name, paint, picker):
-        value = entry.get_text().lstrip("#")
-        if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
-            entry.add_css_class("error")
-            self.invalid_values[name] = entry.get_text()
-            self.dirty = True
-            return
-        entry.remove_css_class("error")
-        self.invalid_values.pop(name, None)
-        self.palette[name] = value.lower()
-        self.dirty = True
-        self.update_sample()
-        if name == self.active_role and not self.syncing_scales:
-            self.update_hct_scales()
-        rgba = Gdk.RGBA()
-        rgba.parse("#" + value)
-        self.syncing_picker = True
-        picker.set_rgba(rgba)
-        self.syncing_picker = False
-        paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
-        paint.queue_draw()
-
     def apply(self, *_):
         if self.palette is None:
             self.status.set_text("Generate a valid preview first.")
             return
-        if self.invalid_values:
-            self.status.set_text("Fix invalid HEX values before applying.")
+        if self.studio_hex.has_css_class("error"):
+            self.status.set_text("Fix the invalid Color Studio HEX value before applying.")
+            return
+        if self.role_drafts:
+            self.status.set_text("Use or discard the Color Studio preview before applying.")
             return
         try:
             from caelestia.utils.paths import scheme_path
@@ -991,8 +1110,11 @@ class PaletteApp(Gtk.Application):
             self.status.set_text(f"Apply failed; scheme restored. Other theme files may need recovery: {exc}")
 
     def export(self, *_):
-        if self.palette is None or self.invalid_values:
+        if self.palette is None or self.studio_hex.has_css_class("error"):
             self.status.set_text("Generate a palette and fix HEX values first.")
+            return
+        if self.role_drafts:
+            self.status.set_text("Use or discard the Color Studio preview before exporting.")
             return
         self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
             VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index],
