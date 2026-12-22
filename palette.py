@@ -1064,6 +1064,8 @@ class PaletteApp(Gtk.Application):
             picker = self.mix_a if self.mix_source.get_selected() == 0 else self.mix_b
             rgba = Gdk.RGBA(); rgba.parse("#" + colour)
             picker.set_rgba(rgba)
+            self.mix_source.set_selected(1 - self.mix_source.get_selected())
+            self.mix_ratio_changed()
         else:
             self.set_candidate(colour)
 
