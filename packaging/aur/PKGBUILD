@@ -8,7 +8,7 @@ url='https://github.com/LeBao1309/linux-palette'
 license=('MIT')
 depends=('python' 'python-gobject' 'python-pillow' 'python-materialyoucolor' 'gtk4' 'gobject-introspection-runtime')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('21a0469fc7378250115be2c11a7e9136513fdb35300ae3f66e5fd78771473796')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"

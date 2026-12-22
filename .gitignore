@@ -3,3 +3,4 @@ __pycache__/
 *.bak-*
 .pytest_cache/
 .venv/
+packaging/aur/*.tar.gz
