@@ -119,7 +119,11 @@ class PaletteApp(Gtk.Application):
     def __init__(self):
         super().__init__(application_id=os.environ.get("CAELESTIA_PALETTE_APP_ID", "local.caelestia.Palette"))
         self.image = initial_image()
-        self.seeds = image_seeds(self.image) if self.image else [("Dominant", None)]
+        try:
+            self.seeds = image_seeds(self.image) if self.image else [("Dominant", None)]
+        except (OSError, ValueError):
+            self.image = None
+            self.seeds = [("Dominant", None)]
         self.palette = None
 
     def do_activate(self):
@@ -271,8 +275,8 @@ class PaletteApp(Gtk.Application):
     def image_chosen(self, dialog, result):
         try:
             image = Path(dialog.open_finish(result).get_path())
-            self.image = image
-            self.seeds = image_seeds(image)
+            seeds = image_seeds(image)
+            self.image, self.seeds = image, seeds
             self.seed_picker.set_model(Gtk.StringList.new([name for name, _ in self.seeds]))
             self.seed_picker.set_selected(0)
             self.path_label.set_text(image.name)
@@ -280,6 +284,8 @@ class PaletteApp(Gtk.Application):
             self.refresh()
         except GLib.Error:
             pass
+        except (OSError, ValueError) as exc:
+            self.status.set_text(f"Cannot read image: {exc}")
 
     def refresh(self, *_):
         try:
@@ -387,12 +393,12 @@ class PaletteApp(Gtk.Application):
             apply_colours(scheme.colours, scheme.mode)
             if json.loads(scheme_path.read_text())["colours"]["primary"] != self.palette["primary"]:
                 raise RuntimeError("scheme file did not retain the selected palette")
-            self.status.set_text("Applied. Previous scheme saved.")
+            self.status.set_text("Scheme saved. Check the live desktop theme.")
             self.status.set_tooltip_text(str(backup))
         except Exception as exc:
             if backup.exists():
                 shutil.copy2(backup, scheme_path)
-            self.status.set_text(f"Apply failed; scheme restored: {exc}")
+            self.status.set_text(f"Apply failed; scheme restored. Other theme files may need recovery: {exc}")
 
     def export(self, *_):
         if self.palette is None or any(entry.has_css_class("error") for entry in self.edits.values()):
