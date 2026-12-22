@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Palette
+Comment=Create and export image colour palettes
+Exec=linux-palette
+Icon=preferences-desktop-theme
+Terminal=false
+Categories=Graphics;
+StartupWMClass=io.github.LeBao1309.LinuxPalette

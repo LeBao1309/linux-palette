@@ -40,6 +40,19 @@ The GUI looks for the current Caelestia wallpaper when available, then an image 
 
 ## Install launcher
 
+### Arch Linux / CachyOS (AUR)
+
+When the `linux-palette` AUR package is published, install and update it with:
+
+```sh
+yay -S linux-palette
+linux-palette
+```
+
+The package installs a desktop launcher and the `linux-palette` command. It uses system Python packages and does not run a service. The AUR package depends on `python-materialyoucolor`, which `yay` resolves from AUR. To remove it, run `yay -Rns linux-palette`.
+
+### User-local install from source
+
 ```sh
 python3 install.py
 ```
