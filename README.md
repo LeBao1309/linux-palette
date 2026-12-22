@@ -21,7 +21,7 @@ python palette.py
 Choose an image and one of nine recipes grouped as Modern, Medieval and Eccentric. Open **Color Studio**, select a colour role, then preview a candidate in either tab:
 
 - **Pick:** click or drag in the Chroma/Tone field, adjust Hue, enter a HEX value, or click a saved/image swatch.
-- **Mix:** choose colours A and B with the colour pickers or click swatches into the selected slot, then adjust the ratio. Mixing uses digital OKLab interpolation, not physical paint simulation.
+- **Mix:** choose colours A, B and C with the colour pickers or click swatches into the selected slot. Click or drag in the triangle: corners keep a source colour, edges blend two, and the centre blends all three. Arrow keys move the selected point; Tone lightens or darkens the result. Mixing uses digital OKLab interpolation, not physical paint simulation.
 
 The original and candidate colours appear together. **Use colour for selected role** is the only action that changes that role; **Discard preview** and **Undo last role change** are available. Save candidate colours as reusable swatches. Other roles stay as they are. **Export palette JSON** saves the current palette, recipe and saved swatches independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
 

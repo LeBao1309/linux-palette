@@ -110,6 +110,19 @@ def blend_hex(first: str, second: str, ratio: float) -> str:
     return _from_oklab(*(a[i]*(1-ratio) + b[i]*ratio for i in range(3)))
 
 
+def triangle_mix(colours, weights):
+    if len(colours) != 3 or len(weights) != 3 or min(weights) < 0:
+        raise ValueError("Triangle requires three colours and nonnegative weights")
+    total = sum(weights)
+    if total <= 0:
+        raise ValueError("Triangle weights must have a positive sum")
+    for colour, weight in zip(colours, weights):
+        if weight == total:
+            return colour.lower()
+    labs = [_oklab(colour) for colour in colours]
+    return _from_oklab(*(sum(weights[j] * labs[j][i] for j in range(3)) / total for i in range(3)))
+
+
 def suggested_colours(palette: dict[str, str], seeds: list[tuple[str, Hct | None]],
                       mode: str) -> list[tuple[str, str]]:
     families = [("Primary", Hct.from_int(0xff000000 | int(palette["primary"], 16))),
@@ -538,26 +551,41 @@ class PaletteApp(Gtk.Application):
         pick.append(hue_row)
         mix = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.studio_stack.add_titled(mix, "mix", "Mix")
-        self.mix_a = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
-        self.mix_b = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
+        self.mix_pickers = [Gtk.ColorDialogButton.new(Gtk.ColorDialog()) for _ in range(3)]
         source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        source_row.append(Gtk.Label(label="A"))
-        source_row.append(self.mix_a)
-        source_row.append(Gtk.Label(label="B"))
-        source_row.append(self.mix_b)
-        self.mix_source = Gtk.DropDown.new_from_strings(("Swatches → A", "Swatches → B"))
+        for name, picker in zip("ABC", self.mix_pickers):
+            source_row.append(Gtk.Label(label=name))
+            source_row.append(picker)
+        self.mix_source = Gtk.DropDown.new_from_strings(("Swatches → A", "Swatches → B", "Swatches → C"))
         source_row.append(self.mix_source)
         mix.append(source_row)
-        mix.append(Gtk.Label(label="Choose A and B here, or click a swatch for the selected slot.",
+        mix.append(Gtk.Label(label="Choose A, B and C; drag inside the triangle to preview their blend.",
                              xalign=0, wrap=True, css_classes=["hint"]))
-        self.mix_ratio = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        self.mix_ratio.set_value(50)
-        mix.append(self.mix_ratio)
+        self.mix_point = (1/3, 1/3, 1/3)
+        self.mix_triangle = Gtk.DrawingArea()
+        self.mix_triangle.set_content_height(230)
+        self.mix_triangle.set_hexpand(True)
+        self.mix_triangle.set_focusable(True)
+        self.mix_triangle.set_draw_func(self.draw_mix_triangle)
+        click = Gtk.GestureClick(); click.connect("pressed", lambda _g, _n, x, y: self.pick_mix_point(x, y))
+        self.mix_triangle.add_controller(click)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self.mix_drag_begin)
+        drag.connect("drag-update", self.mix_drag_update)
+        self.mix_triangle.add_controller(drag)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self.mix_key_pressed)
+        self.mix_triangle.add_controller(keys)
+        mix.append(self.mix_triangle)
+        self.mix_tone = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, -40, 40, 1)
+        self.mix_tone.set_value(0)
+        mix.append(Gtk.Label(label="Tone · darker ← 0 → lighter", xalign=0))
+        mix.append(self.mix_tone)
         self.mix_result_label = Gtk.Label(xalign=0)
         mix.append(self.mix_result_label)
-        for picker in (self.mix_a, self.mix_b):
+        for picker in self.mix_pickers:
             picker.connect("notify::rgba", self.mix_ratio_changed)
-        self.mix_ratio.connect("value-changed", self.mix_ratio_changed)
+        self.mix_tone.connect("value-changed", self.mix_ratio_changed)
         self.studio_stack.connect("notify::visible-child-name", self.mix_ratio_changed)
         compare = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.original_chip = Gtk.DrawingArea()
@@ -765,13 +793,74 @@ class PaletteApp(Gtk.Application):
     def mix_ratio_changed(self, *_):
         if self.syncing_studio or not self.palette:
             return
-        def value(picker):
-            rgba=picker.get_rgba()
-            return "".join(f"{round(channel*255):02x}" for channel in (rgba.red,rgba.green,rgba.blue))
-        colour = blend_hex(value(self.mix_a),value(self.mix_b),self.mix_ratio.get_value()/100)
-        self.mix_result_label.set_text(f"A {100-self.mix_ratio.get_value():.0f}% + B {self.mix_ratio.get_value():.0f}% → #{colour}")
+        colours = self.mix_colours()
+        base = triangle_mix(colours, self.mix_point)
+        lab = _oklab(base)
+        colour = _from_oklab(max(0, min(1, lab[0] + self.mix_tone.get_value()/100)), lab[1], lab[2]) if self.mix_tone.get_value() else base
+        a,b,c = self.mix_point
+        self.mix_result_label.set_text(f"A {a:.0%} · B {b:.0%} · C {c:.0%}   Base #{base} → #{colour}")
+        self.mix_triangle.queue_draw()
         if self.studio_stack.get_visible_child_name() == "mix":
             self.set_candidate(colour)
+
+    def mix_colours(self):
+        return ["".join(f"{round(channel*255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
+                for rgba in (picker.get_rgba() for picker in self.mix_pickers)]
+
+    def mix_vertices(self, width, height):
+        return ((width/2, 8), (8, height-8), (width-8, height-8))
+
+    def draw_mix_triangle(self, _area, cr, width, height):
+        vertices = self.mix_vertices(width, height)
+        colours = self.mix_colours()
+        step = 7
+        for y in range(0, height, step):
+            for x in range(0, width, step):
+                weights = self.mix_weights(x+step/2, y+step/2, width, height)
+                if min(weights) < 0:
+                    continue
+                colour = triangle_mix(colours, weights)
+                rgb = [int(colour[i:i+2], 16)/255 for i in (0,2,4)]
+                cr.set_source_rgb(*rgb); cr.rectangle(x,y,step,step); cr.fill()
+        x = sum(w*v[0] for w,v in zip(self.mix_point, vertices))
+        y = sum(w*v[1] for w,v in zip(self.mix_point, vertices))
+        cr.set_source_rgb(0,0,0); cr.set_line_width(4); cr.arc(x,y,7,0,2*math.pi); cr.stroke()
+        cr.set_source_rgb(1,1,1); cr.set_line_width(2); cr.arc(x,y,7,0,2*math.pi); cr.stroke()
+
+    def mix_weights(self, x, y, width, height):
+        a,b,c = self.mix_vertices(width, height)
+        denominator = (b[1]-c[1])*(a[0]-c[0]) + (c[0]-b[0])*(a[1]-c[1])
+        if not denominator:
+            return (1/3,)*3
+        wa = ((b[1]-c[1])*(x-c[0]) + (c[0]-b[0])*(y-c[1]))/denominator
+        wb = ((c[1]-a[1])*(x-c[0]) + (a[0]-c[0])*(y-c[1]))/denominator
+        return (wa, wb, 1-wa-wb)
+
+    def mix_drag_begin(self, _gesture, x, y):
+        self.mix_drag_origin = (x,y)
+        self.pick_mix_point(x,y)
+
+    def mix_drag_update(self, _gesture, dx, dy):
+        x,y = self.mix_drag_origin
+        self.pick_mix_point(x+dx,y+dy)
+
+    def pick_mix_point(self, x, y):
+        self.mix_triangle.grab_focus()
+        weights = self.mix_weights(x,y,self.mix_triangle.get_width(),self.mix_triangle.get_height())
+        weights = tuple(max(0,w) for w in weights)
+        total = sum(weights)
+        self.mix_point = tuple(w/total for w in weights) if total else (1/3,)*3
+        self.mix_ratio_changed()
+
+    def mix_key_pressed(self, _controller, keyval, _keycode, _state):
+        delta = {Gdk.KEY_Left: (-5,0), Gdk.KEY_Right: (5,0),
+                 Gdk.KEY_Up: (0,-5), Gdk.KEY_Down: (0,5)}.get(keyval)
+        if delta is None:
+            return False
+        x = sum(w*v[0] for w,v in zip(self.mix_point, self.mix_vertices(self.mix_triangle.get_width(), self.mix_triangle.get_height())))
+        y = sum(w*v[1] for w,v in zip(self.mix_point, self.mix_vertices(self.mix_triangle.get_width(), self.mix_triangle.get_height())))
+        self.pick_mix_point(x+delta[0], y+delta[1])
+        return True
 
     def use_candidate(self, *_):
         if not self.palette or not self.candidate_colour or self.studio_hex.has_css_class("error"):
@@ -967,8 +1056,7 @@ class PaletteApp(Gtk.Application):
             self.render_studio_sources()
             if not getattr(self, "mix_initialised", False):
                 self.syncing_studio = True
-                for picker, value in ((self.mix_a, self.palette["primary"]),
-                                      (self.mix_b, self.palette["secondary"])):
+                for picker, value in zip(self.mix_pickers, (self.palette["primary"], self.palette["secondary"], self.palette["tertiary"])):
                     rgba = Gdk.RGBA(); rgba.parse("#" + value); picker.set_rgba(rgba)
                 self.syncing_studio = False
                 self.mix_initialised = True
@@ -1061,10 +1149,10 @@ class PaletteApp(Gtk.Application):
 
     def studio_swatch_clicked(self, _button, colour):
         if self.studio_stack.get_visible_child_name() == "mix":
-            picker = self.mix_a if self.mix_source.get_selected() == 0 else self.mix_b
+            picker = self.mix_pickers[self.mix_source.get_selected()]
             rgba = Gdk.RGBA(); rgba.parse("#" + colour)
             picker.set_rgba(rgba)
-            self.mix_source.set_selected(1 - self.mix_source.get_selected())
+            self.mix_source.set_selected((self.mix_source.get_selected() + 1) % 3)
             self.mix_ratio_changed()
         else:
             self.set_candidate(colour)
