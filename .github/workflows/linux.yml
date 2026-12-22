@@ -32,9 +32,7 @@ jobs:
           result=$?
           cat fedora-test-output.txt
           if [ "$result" -ne 0 ]; then
-            while IFS= read -r line; do
-              printf '::error::%s\n' "$line"
-            done < fedora-test-output.txt
+            python3 -c 'from pathlib import Path; text=Path("fedora-test-output.txt").read_text(); print("::error title=Fedora unit tests::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))'
           fi
           exit "$result"
       - run: xvfb-run -a .venv/bin/python smoke_gui.py
