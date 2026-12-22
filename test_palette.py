@@ -32,11 +32,12 @@ class PaletteTest(unittest.TestCase):
                             signatures.add(tuple(result[role] for role in ("primary", "secondary", "tertiary", "surface")))
                 self.assertEqual(len(signatures), 9)
             output = Path(temp) / "palette.json"
-            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent")
+            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", ["a147ef", "35b98f"])
             data = json.loads(output.read_text())
             self.assertEqual(data["image"], str(image))
             self.assertEqual(data["colours"], palette)
             self.assertEqual(data["recipe"], "Digital Accent")
+            self.assertEqual(data["custom_colours"], ["a147ef", "35b98f"])
             choices = suggested_colours(harmonize(palette, "Digital Accent", "dark"), seeds, "dark")
             self.assertGreaterEqual(len(choices), 12)
             self.assertEqual(len({value for _, value in choices}), len(choices))

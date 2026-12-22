@@ -183,9 +183,11 @@ def initial_image() -> Path | None:
 
 
 def export_palette(path: Path, image: Path, mode: str, variant: str,
-                   colours: dict[str, str], recipe: str | None = None):
+                   colours: dict[str, str], recipe: str | None = None,
+                   custom_colours: list[str] | None = None):
     payload = {"image": str(image), "mode": mode, "variant": variant,
-               "recipe": recipe, "colours": colours}
+               "recipe": recipe, "colours": colours,
+               "custom_colours": custom_colours or []}
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
@@ -204,6 +206,8 @@ class PaletteApp(Gtk.Application):
         self.invalid_values = {}
         self.syncing_picker = False
         self.active_role = "primary"
+        self.custom_colours = []
+        self.syncing_scales = False
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -343,6 +347,35 @@ class PaletteApp(Gtk.Application):
         self.suggestion_panel.append(self.suggestion_grid)
         self.suggestion_panel.set_visible(False)
         main.append(self.suggestion_panel)
+        self.custom_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.custom_panel.append(Gtk.Label(label="My palette · add any colours", xalign=0, css_classes=["step"]))
+        custom_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.custom_picker = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
+        self.custom_picker.set_tooltip_text("Choose a colour to add")
+        custom_actions.append(self.custom_picker)
+        add_colour = Gtk.Button(label="Add chosen colour")
+        add_colour.connect("clicked", self.add_custom_colour)
+        custom_actions.append(add_colour)
+        self.custom_panel.append(custom_actions)
+        self.custom_grid = Gtk.FlowBox(column_spacing=4, row_spacing=4,
+            selection_mode=Gtk.SelectionMode.NONE)
+        self.custom_grid.set_min_children_per_line(4)
+        self.custom_grid.set_max_children_per_line(8)
+        self.custom_panel.append(self.custom_grid)
+        self.custom_panel.append(Gtk.Label(label="Tune selected role", xalign=0, css_classes=["step"]))
+        self.hct_scales = {}
+        for label, maximum in (("Hue", 360), ("Chroma", 150), ("Tone", 100)):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.append(Gtk.Label(label=label, width_chars=7, xalign=0))
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, maximum, 1)
+            scale.set_hexpand(True)
+            scale.set_draw_value(True)
+            scale.connect("value-changed", self.hct_changed)
+            row.append(scale)
+            self.custom_panel.append(row)
+            self.hct_scales[label] = scale
+        self.custom_panel.set_visible(False)
+        main.append(self.custom_panel)
         self.preview = Gtk.Picture()
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_can_shrink(True)
@@ -483,6 +516,8 @@ class PaletteApp(Gtk.Application):
             self.swatches.remove(child)
         self.edits = {}
         names = (sorted(self.palette) if self.show_all.get_active() else SWATCHES) if self.edit_mode.get_active() else ("primary", "secondary", "tertiary", "surface", "onSurface")
+        if self.active_role not in names:
+            self.active_role = names[0]
         for name in names:
             colour = self.palette[name]
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -518,10 +553,12 @@ class PaletteApp(Gtk.Application):
             box.append(entry)
             self.edits[name] = entry
             self.swatches.insert(box, -1)
+        self.select_role(None, self.active_role)
 
     def toggle_edit(self, *_):
         editing = self.edit_mode.get_active()
         self.suggestion_panel.set_visible(editing)
+        self.custom_panel.set_visible(editing)
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
         self.main_heading.set_text("Fine tune each colour" if editing else "Preview")
@@ -532,6 +569,57 @@ class PaletteApp(Gtk.Application):
     def select_role(self, _button, role):
         self.active_role = role
         self.suggestion_label.set_text(f"Suggested colours for {role} · choose one below")
+        self.update_hct_scales()
+        self.render_custom_colours()
+
+    def update_hct_scales(self):
+        if not self.palette or self.active_role not in self.palette:
+            return
+        colour = Hct.from_int(0xff000000 | int(self.palette[self.active_role], 16))
+        self.syncing_scales = True
+        for label, value in (("Hue", colour.hue), ("Chroma", colour.chroma), ("Tone", colour.tone)):
+            self.hct_scales[label].set_value(value)
+        self.syncing_scales = False
+
+    def hct_changed(self, *_):
+        if self.syncing_scales or not self.edit_mode.get_active():
+            return
+        entry = self.edits.get(self.active_role)
+        if entry is not None:
+            entry.set_text("#" + hct_hex(self.hct_scales["Hue"].get_value(),
+                self.hct_scales["Chroma"].get_value(), self.hct_scales["Tone"].get_value()))
+
+    def add_custom_colour(self, *_):
+        rgba = self.custom_picker.get_rgba()
+        value = "".join(f"{round(channel * 255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
+        if value not in self.custom_colours:
+            self.custom_colours.append(value)
+            self.render_custom_colours()
+
+    def remove_custom_colour(self, _button, colour):
+        self.custom_colours.remove(colour)
+        self.render_custom_colours()
+
+    def render_custom_colours(self):
+        while child := self.custom_grid.get_first_child():
+            self.custom_grid.remove(child)
+        for colour in self.custom_colours:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            choose = Gtk.Button(label="■")
+            choose.set_tooltip_text(f"Assign #{colour} to {self.active_role}")
+            rgba = Gdk.RGBA()
+            rgba.parse("#" + colour)
+            paint = Gtk.DrawingArea()
+            paint.set_size_request(28, 28)
+            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
+            choose.set_child(paint)
+            choose.connect("clicked", self.choose_suggestion, colour)
+            row.append(choose)
+            remove = Gtk.Button(label="×")
+            remove.set_tooltip_text(f"Remove #{colour} from My palette")
+            remove.connect("clicked", self.remove_custom_colour, colour)
+            row.append(remove)
+            self.custom_grid.insert(row, -1)
 
     def render_suggestions(self):
         while child := self.suggestion_grid.get_first_child():
@@ -583,6 +671,8 @@ class PaletteApp(Gtk.Application):
         self.palette[name] = value.lower()
         self.dirty = True
         self.update_sample()
+        if name == self.active_role and not self.syncing_scales:
+            self.update_hct_scales()
         rgba = Gdk.RGBA()
         rgba.parse("#" + value)
         self.syncing_picker = True
@@ -634,7 +724,8 @@ class PaletteApp(Gtk.Application):
             self.status.set_text("Generate a palette and fix HEX values first.")
             return
         self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
-            VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index])
+            VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index],
+            list(self.custom_colours))
         dialog = Gtk.FileDialog(title="Export palette", initial_name="palette.json")
         dialog.save(self.window, None, self.export_chosen)
 
