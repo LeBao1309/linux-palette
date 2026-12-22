@@ -566,7 +566,7 @@ class PaletteApp(Gtk.Application):
         pick.append(hue_row)
         mix = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.studio_stack.add_titled(mix, "mix", "Mix")
-        self.mix_pickers = [Gtk.ColorDialogButton.new(Gtk.ColorDialog()) for _ in range(3)]
+        self.mix_pickers = [Gtk.ColorButton() for _ in range(3)]
         source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         for name, picker in zip("ABC", self.mix_pickers):
             source_row.append(Gtk.Label(label=name))

@@ -10,12 +10,21 @@ Create, preview, edit and export a Material colour palette from an image. The GU
 - `materialyoucolor` (`python-materialyoucolor` on Arch Linux)
 - Optional: `caelestia-cli` for **Apply to Caelestia**
 
-On Arch Linux, install the core dependencies with `sudo pacman -S gtk4 python-gobject python-pillow`. Install `python-materialyoucolor` from a package source available to your distribution. The application has no background service.
+Install GTK 4, PyGObject, Pillow and Python's venv module from your distribution, then install `materialyoucolor` in a venv that can see system packages:
+
+```sh
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install 'materialyoucolor>=3,<4'
+.venv/bin/python palette.py
+.venv/bin/python install.py
+```
+
+Example distribution packages: Ubuntu 24.04: `python3-gi gir1.2-gtk-4.0 python3-pil python3-venv`; Fedora: `python3-gobject gtk4 python3-pillow`; Arch: `python-gobject gtk4 python-pillow`. Use your distribution's package manager to install them. The application has no background service.
 
 ## Run
 
 ```sh
-python palette.py
+python3 palette.py
 ```
 
 Choose an image and one of nine recipes grouped as Modern, Medieval and Eccentric. Open **Color Studio**, select a colour role, then preview a candidate in either tab:
@@ -32,10 +41,12 @@ The GUI looks for the current Caelestia wallpaper when available, then an image 
 ## Install launcher
 
 ```sh
-python install.py
+python3 install.py
 ```
 
-This installs the application under `~/.local/share/linux-palette` and a desktop launcher under `~/.local/share/applications`. Run `python install.py --uninstall` to remove those installed files. The source checkout stays intact.
+This installs the application under `~/.local/share/linux-palette` and a desktop launcher under `~/.local/share/applications`. Run the installer with the same Python interpreter that has the dependencies; it records that interpreter in the launcher. Run `python3 install.py --uninstall` to remove those installed files. The source checkout stays intact.
+
+The Linux checks workflow exercises tests, GUI startup, Color Studio Mix, installation and uninstallation on Ubuntu 24.04 and Fedora under Xvfb. Local verification used CachyOS; the workflow results must pass on GitHub before claiming those distributions are verified.
 
 The launcher starts `io.github.LeBao1309.LinuxPalette`. The application runs without a background service. Triangle Mix sources, position and Tone are saved in palette JSON; earlier JSON files remain readable.
 
