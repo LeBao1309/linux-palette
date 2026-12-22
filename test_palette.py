@@ -44,6 +44,16 @@ class PaletteTest(unittest.TestCase):
             self.assertEqual(restored["colours"], palette)
             self.assertEqual(restored["custom_colours"], ["a147ef", "35b98f"])
             self.assertEqual(restored["mix_strokes"], [("ff0000", 50.0, 60.0), ("0000ff", 55.0, 60.0)])
+            triangle = {"colours": ["ff0000", "00ff00", "0000ff"],
+                        "weights": [0.2, 0.3, 0.5], "tone": 12}
+            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", [], [], triangle)
+            self.assertEqual(load_palette(output)["triangle"], triangle)
+            data = json.loads(output.read_text())
+            data["triangle"]["weights"] = [-1, 1, 1]
+            output.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                load_palette(output)
+            data["triangle"] = None
             data["colours"]["primary"] = "not-a-colour"
             output.write_text(json.dumps(data))
             with self.assertRaises(ValueError):

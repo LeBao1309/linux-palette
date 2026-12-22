@@ -257,10 +257,12 @@ def initial_image() -> Path | None:
 def export_palette(path: Path, image: Path | None, mode: str, variant: str,
                    colours: dict[str, str], recipe: str | None = None,
                    custom_colours: list[str] | None = None,
-                   mix_strokes: list[tuple[str, float, float]] | None = None):
+                   mix_strokes: list[tuple[str, float, float]] | None = None,
+                   triangle: dict | None = None):
     payload = {"image": str(image) if image else None, "mode": mode, "variant": variant,
                "recipe": recipe, "colours": colours,
-               "custom_colours": custom_colours or [], "mix_strokes": mix_strokes or []}
+               "custom_colours": custom_colours or [], "mix_strokes": mix_strokes or [],
+               "triangle": triangle}
     path.write_text(json.dumps(payload, indent=2) + "\n")
 
 
@@ -300,6 +302,18 @@ def load_palette(path: Path) -> dict:
                 or any(isinstance(value, bool) or not isinstance(value, (int, float))
                        or not math.isfinite(value) or not 0 <= value <= 10000 for value in stroke[1:])):
             raise ValueError("Invalid colour spot in mixing board")
+    triangle = data.get("triangle")
+    if triangle is not None:
+        if not isinstance(triangle, dict) or set(triangle) != {"colours", "weights", "tone"}:
+            raise ValueError("Invalid triangle mix")
+        sources, weights, tone = triangle["colours"], triangle["weights"], triangle["tone"]
+        if (not isinstance(sources, list) or len(sources) != 3 or
+            any(not isinstance(c, str) or not re.fullmatch(r"[0-9a-fA-F]{6}", c) for c in sources) or
+            not isinstance(weights, list) or len(weights) != 3 or
+            any(isinstance(w, bool) or not isinstance(w, (int, float)) or not math.isfinite(w) or w < 0 for w in weights) or
+            sum(weights) <= 0 or isinstance(tone, bool) or not isinstance(tone, (int, float)) or
+            not math.isfinite(tone) or not -40 <= tone <= 40):
+            raise ValueError("Invalid triangle mix")
     image = data.get("image")
     if image is not None and not isinstance(image, str):
         raise ValueError("Invalid image path")
@@ -307,12 +321,13 @@ def load_palette(path: Path) -> dict:
             "variant": data["variant"], "recipe": recipe,
             "colours": {name: value.lower() for name, value in colours.items()},
             "custom_colours": list(dict.fromkeys(value.lower() for value in custom)),
-            "mix_strokes": [(colour.lower(), float(x), float(y)) for colour, x, y in strokes]}
+            "mix_strokes": [(colour.lower(), float(x), float(y)) for colour, x, y in strokes],
+            "triangle": triangle}
 
 
 class PaletteApp(Gtk.Application):
     def __init__(self):
-        super().__init__(application_id=os.environ.get("CAELESTIA_PALETTE_APP_ID", "local.caelestia.Palette"))
+        super().__init__(application_id=os.environ.get("LINUX_PALETTE_APP_ID", "io.github.LeBao1309.LinuxPalette"))
         self.image = initial_image()
         try:
             self.seeds = image_seeds(self.image) if self.image else [("Dominant", None)]
@@ -958,6 +973,16 @@ class PaletteApp(Gtk.Application):
         self.role_drafts.clear()
         self.undo_colour = None
         self.mix_strokes = data["mix_strokes"]
+        if data.get("triangle"):
+            triangle = data["triangle"]
+            self.syncing_studio = True
+            for picker, colour in zip(self.mix_pickers, triangle["colours"]):
+                rgba = Gdk.RGBA(); rgba.parse("#" + colour); picker.set_rgba(rgba)
+            total = sum(triangle["weights"])
+            self.mix_point = tuple(weight/total for weight in triangle["weights"])
+            self.mix_tone.set_value(triangle["tone"])
+            self.syncing_studio = False
+            self.mix_initialised = True
         for colour, _x, _y in self.mix_strokes:
             if colour not in self.custom_colours and len(self.custom_colours) < 256:
                 self.custom_colours.append(colour)
@@ -971,6 +996,7 @@ class PaletteApp(Gtk.Application):
         self.render_swatches()
         self.update_role_choices()
         self.render_studio_sources()
+        self.mix_ratio_changed()
         self.update_sample()
         self.status.set_text(f"Opened {path.name}. Source image unavailable; choose a new image before generating another recipe."
             if source_missing else f"Opened {path.name}. Ready to edit or export.")
@@ -1213,7 +1239,8 @@ class PaletteApp(Gtk.Application):
             return
         self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
             VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index],
-            list(self.custom_colours), list(self.mix_strokes))
+            list(self.custom_colours), list(self.mix_strokes),
+            {"colours": self.mix_colours(), "weights": list(self.mix_point), "tone": self.mix_tone.get_value()})
         dialog = Gtk.FileDialog(title="Export palette", initial_name="palette.json")
         dialog.save(self.window, None, self.export_chosen)
 
@@ -1223,7 +1250,8 @@ class PaletteApp(Gtk.Application):
             export_palette(path, *self.export_snapshot)
             current = (self.image, ("dark", "light")[self.mode.get_selected()],
                 VARIANTS[self.variant.get_selected()], self.palette,
-                HARMONIES[self.harmony_index], self.custom_colours, self.mix_strokes)
+                HARMONIES[self.harmony_index], self.custom_colours, self.mix_strokes,
+                {"colours": self.mix_colours(), "weights": list(self.mix_point), "tone": self.mix_tone.get_value()})
             if current == self.export_snapshot:
                 self.dirty = False
             self.status.set_text("Palette exported.")

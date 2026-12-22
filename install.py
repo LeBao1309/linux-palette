@@ -18,7 +18,8 @@ def main():
     app_dir = Path.home() / ".local/share/linux-palette"
     launcher = Path.home() / ".local/share/applications/linux-palette.desktop"
     if args.uninstall:
-        if launcher.exists() and "StartupWMClass=local.caelestia.Palette" in launcher.read_text():
+        if launcher.exists() and ("StartupWMClass=io.github.LeBao1309.LinuxPalette" in launcher.read_text()
+                                  or "StartupWMClass=local.caelestia.Palette" in launcher.read_text()):
             launcher.unlink()
         (app_dir / "palette.py").unlink(missing_ok=True)
         app_dir.rmdir() if app_dir.is_dir() and not any(app_dir.iterdir()) else None
@@ -30,7 +31,7 @@ def main():
         "Comment=Create and export image colour palettes\n"
         f"Exec={desktop_quote(Path(sys.executable))} {desktop_quote(app_dir / 'palette.py')}\n"
         "Icon=preferences-desktop-theme\nTerminal=false\nCategories=Graphics;\n"
-        "StartupWMClass=local.caelestia.Palette\n")
+        "StartupWMClass=io.github.LeBao1309.LinuxPalette\n")
 
 
 if __name__ == "__main__":

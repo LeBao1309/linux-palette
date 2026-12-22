@@ -27,7 +27,7 @@ The original and candidate colours appear together. **Use colour for selected ro
 
 Use **Open saved palette JSON** to continue editing a previously exported palette. Invalid JSON or colour values are rejected before replacing the current palette. Old mixing-board spots are retained in JSON and their source colours become saved swatches. If the original image has moved, the saved colours still load; choose a new image before generating another recipe.
 
-The GUI looks for the current Caelestia wallpaper first, then an image in `~/Pictures/Wallpapers` or `~/Pictures`. You can choose any other image from the GUI.
+The GUI looks for the current Caelestia wallpaper when available, then an image in `~/Pictures/Wallpapers` or `~/Pictures`. You can choose any image from the GUI on any Linux desktop.
 
 ## Install launcher
 
@@ -36,6 +36,8 @@ python install.py
 ```
 
 This installs the application under `~/.local/share/linux-palette` and a desktop launcher under `~/.local/share/applications`. Run `python install.py --uninstall` to remove those installed files. The source checkout stays intact.
+
+The launcher starts `io.github.LeBao1309.LinuxPalette`. The application runs without a background service. Triangle Mix sources, position and Tone are saved in palette JSON; earlier JSON files remain readable.
 
 ## Scope
 
