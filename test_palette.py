@@ -15,18 +15,28 @@ class PaletteTest(unittest.TestCase):
             Image.new("RGB", (16, 16), "#138ca7").save(image)
             seeds = image_seeds(image)
             self.assertTrue(seeds)
-            for variant in VARIANTS:
-                palette = palette_for(image, variant, "dark")
-                self.assertTrue({"primary", "secondary", "tertiary", "surface", "onSurface"} <= palette.keys())
-                for harmony in HARMONIES:
-                    result = harmonize(palette, harmony, "dark")
-                    self.assertEqual(len(result), len(palette))
-                    self.assertEqual(len(result["primary"]), 6)
+            self.assertEqual(len(HARMONIES), 9)
+            for mode in ("dark", "light"):
+                signatures = set()
+                for variant in VARIANTS:
+                    palette = palette_for(image, variant, mode)
+                    self.assertTrue({"primary", "secondary", "tertiary", "surface", "onSurface"} <= palette.keys())
+                    for harmony in HARMONIES:
+                        result = harmonize(palette, harmony, mode)
+                        self.assertEqual(len(result), len(palette))
+                        self.assertEqual(len(result["primary"]), 6)
+                        self.assertGreaterEqual(contrast_ratio(result["surface"], result["onSurface"]), 4.5)
+                        for role in ("primary", "secondary", "tertiary"):
+                            self.assertGreaterEqual(contrast_ratio(result[role], result["on" + role.title()]), 4.5)
+                        if variant == "tonalspot":
+                            signatures.add(tuple(result[role] for role in ("primary", "secondary", "tertiary", "surface")))
+                self.assertEqual(len(signatures), 9)
             output = Path(temp) / "palette.json"
-            export_palette(output, image, "dark", "tonalspot", palette)
+            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent")
             data = json.loads(output.read_text())
             self.assertEqual(data["image"], str(image))
             self.assertEqual(data["colours"], palette)
+            self.assertEqual(data["recipe"], "Digital Accent")
 
     def test_contrast_ratio(self):
         self.assertAlmostEqual(contrast_ratio("ffffff", "000000"), 21.0)
