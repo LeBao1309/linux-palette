@@ -2,6 +2,7 @@
 """Preview wallpaper palettes and apply one through Caelestia's theme API."""
 
 import json
+import importlib.util
 import os
 import re
 from pathlib import Path
@@ -21,6 +22,15 @@ from PIL import Image
 VARIANTS = ("tonalspot", "vibrant", "expressive", "fidelity", "fruitsalad", "monochrome", "neutral", "rainbow", "content")
 HARMONIES = ("Material", "Analogous", "Complementary", "Split complement", "Triadic", "Custom")
 SWATCHES = ("primary", "primaryContainer", "onPrimary", "secondary", "secondaryContainer", "onSecondary", "tertiary", "tertiaryContainer", "onTertiary", "surface", "surfaceContainer", "onSurface", "error")
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    def luminance(value):
+        channels = [int(value[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [channel / 12.92 if channel <= .04045 else ((channel + .055) / 1.055) ** 2.4 for channel in channels]
+        return sum(channel * weight for channel, weight in zip(linear, (.2126, .7152, .0722)))
+    a, b = luminance(first), luminance(second)
+    return (max(a, b) + .05) / (min(a, b) + .05)
 
 
 def hct_hex(hue: float, chroma: float, tone: float) -> str:
@@ -125,6 +135,9 @@ class PaletteApp(Gtk.Application):
             self.image = None
             self.seeds = [("Dominant", None)]
         self.palette = None
+        self.dirty = False
+        self.pending_change = None
+        self.invalid_values = {}
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -135,20 +148,21 @@ class PaletteApp(Gtk.Application):
             .hero { font-size: 24px; font-weight: 700; color: #e7f4f1; }
             .hint { color: #a5b9b4; }
             .palette-card { background: #1b2527; border: 1px solid #354447;
-                            border-radius: 14px; padding: 10px; }
+                            border-radius: 12px; padding: 6px; }
             .sidebar { background: #192224; border-radius: 16px; padding: 18px; }
             .step { font-size: 14px; font-weight: 700; color: #a6d9d1; }
             .apply-button { background: #a6d9d1; color: #102322; font-weight: 700; }
+            .sample { border-radius: 16px; padding: 12px; }
             button { border-radius: 10px; padding: 8px 14px; }
             entry { border-radius: 8px; }
         """)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        outer.set_margin_top(18)
-        outer.set_margin_bottom(18)
-        outer.set_margin_start(18)
-        outer.set_margin_end(18)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        outer.set_margin_top(12)
+        outer.set_margin_bottom(12)
+        outer.set_margin_start(12)
+        outer.set_margin_end(12)
         self.window.set_child(outer)
         heading = Gtk.Label(label="Wallpaper → palette", xalign=0)
         heading.add_css_class("hero")
@@ -156,25 +170,24 @@ class PaletteApp(Gtk.Application):
         hint = Gtk.Label(label="Pick an image, choose a style, then preview and export your palette.", xalign=0)
         hint.add_css_class("hint")
         outer.append(hint)
+        self.hint = hint
 
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18, vexpand=True)
-        outer.append(content)
+        self.content = content
+        content_scroll = Gtk.ScrolledWindow(vexpand=True)
+        content_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        content_scroll.set_min_content_height(1)
+        content_scroll.set_child(content)
+        outer.append(content_scroll)
         sidebar_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.sidebar_panel = sidebar_panel
         sidebar_panel.add_css_class("sidebar")
         sidebar_panel.set_size_request(300, -1)
         sidebar_panel.set_hexpand(False)
         content.append(sidebar_panel)
-        sidebar_scroll = Gtk.ScrolledWindow(vexpand=True)
-        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sidebar_scroll.set_min_content_width(300)
-        sidebar_scroll.set_max_content_width(300)
-        sidebar_scroll.set_propagate_natural_width(False)
-        self.sidebar_scroll = sidebar_scroll
-        sidebar_panel.append(sidebar_scroll)
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9)
         sidebar.add_css_class("sidebar")
-        sidebar_scroll.set_child(sidebar)
+        sidebar_panel.append(sidebar)
         sidebar.append(Gtk.Label(label="1 · IMAGE", xalign=0, css_classes=["step"]))
         choose = Gtk.Button(label="Choose wallpaper image…")
         choose.connect("clicked", self.choose_image)
@@ -189,13 +202,13 @@ class PaletteApp(Gtk.Application):
         sidebar.append(Gtk.Label(label="2 · CHOOSE A LOOK", xalign=0, css_classes=["step"]))
         sidebar.append(Gtk.Label(label="Colour from photo", xalign=0))
         self.seed_picker = Gtk.DropDown.new_from_strings([name for name, _ in self.seeds])
-        self.seed_picker.connect("notify::selected", self.refresh)
+        self.seed_picker.connect("notify::selected", self.request_refresh)
         sidebar.append(self.seed_picker)
         self.variant = Gtk.DropDown.new_from_strings(VARIANTS)
-        self.variant.connect("notify::selected", self.refresh)
+        self.variant.connect("notify::selected", self.request_refresh)
         self.mode = Gtk.DropDown.new_from_strings(("dark", "light"))
         self.mode.set_selected(0)
-        self.mode.connect("notify::selected", self.refresh)
+        self.mode.connect("notify::selected", self.request_refresh)
         self.harmony_index = 0
         self.harmony_buttons = []
         looks = Gtk.FlowBox(column_spacing=6, row_spacing=6, selection_mode=Gtk.SelectionMode.NONE)
@@ -211,35 +224,56 @@ class PaletteApp(Gtk.Application):
         sidebar.append(looks)
         self.recipe_hint = Gtk.Label(xalign=0, wrap=True, css_classes=["hint"])
         sidebar.append(self.recipe_hint)
-        sidebar.append(Gtk.Label(label="Material style", xalign=0))
-        sidebar.append(self.variant)
         sidebar.append(Gtk.Label(label="Dark or light", xalign=0))
         sidebar.append(self.mode)
+        advanced = Gtk.Expander(label="Advanced · Material style")
+        advanced.set_child(self.variant)
+        sidebar.append(advanced)
         sidebar.append(Gtk.Separator())
         sidebar.append(Gtk.Label(label="3 · MAKE IT YOURS", xalign=0, css_classes=["step"]))
         self.edit_mode = Gtk.ToggleButton(label="Fine tune colours…")
         self.edit_mode.connect("toggled", self.toggle_edit)
         sidebar.append(self.edit_mode)
-        self.show_all = Gtk.CheckButton(label="Show all 120 colour roles")
+        self.show_all = Gtk.CheckButton(label="Show all colour roles")
         self.show_all.connect("toggled", self.render_swatches)
         self.show_all.set_visible(False)
         sidebar.append(self.show_all)
-        apply = Gtk.Button(label="Apply to Caelestia")
-        apply.add_css_class("apply-button")
-        apply.connect("clicked", self.apply)
-        sidebar_panel.append(apply)
-        export = Gtk.Button(label="Export palette JSON…")
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        outer.append(actions)
+        export = Gtk.Button(label="Export palette JSON…", hexpand=True)
+        export.add_css_class("apply-button")
         export.connect("clicked", self.export)
-        sidebar_panel.append(export)
+        actions.append(export)
+        apply = Gtk.Button(label="Apply to Caelestia")
+        apply.connect("clicked", self.apply)
+        apply.set_sensitive(importlib.util.find_spec("caelestia") is not None)
+        apply.set_tooltip_text("Requires caelestia-cli" if not apply.get_sensitive() else "Apply to the current Caelestia desktop")
+        actions.append(apply)
         self.status = Gtk.Label(xalign=0, wrap=True)
-        self.status.set_max_width_chars(30)
-        sidebar_panel.append(self.status)
+        outer.append(self.status)
 
         main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, hexpand=True)
         self.main = main
         content.append(main)
         self.main_heading = Gtk.Label(label="Preview", xalign=0, css_classes=["step"])
         main.append(self.main_heading)
+        self.sample = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.sample.add_css_class("sample")
+        self.sample.add_css_class("theme-sample")
+        self.sample_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.sample_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        self.sample_title = Gtk.Label(label="A preview of your theme", xalign=0)
+        self.sample_body = Gtk.Label(label="Readable text on the selected surface", xalign=0)
+        self.sample_button = Gtk.Label(label="Primary action", xalign=0)
+        self.sample_title.add_css_class("theme-title")
+        self.sample_body.add_css_class("theme-body")
+        self.sample_button.add_css_class("theme-button")
+        for item in (self.sample_title, self.sample_body, self.sample_button):
+            self.sample.append(item)
+        main.append(self.sample)
+        self.contrast = Gtk.Label(xalign=0)
+        main.append(self.contrast)
         self.preview = Gtk.Picture()
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_can_shrink(True)
@@ -253,20 +287,24 @@ class PaletteApp(Gtk.Application):
         self.image_frame = image_frame
         self.palette_heading = Gtk.Label(label="Palette colours", xalign=0, css_classes=["step"])
         main.append(self.palette_heading)
-        scroll = Gtk.ScrolledWindow(vexpand=True)
-        main.append(scroll)
         self.swatches = Gtk.FlowBox(column_spacing=12, row_spacing=12, selection_mode=Gtk.SelectionMode.NONE)
         self.swatches.set_valign(Gtk.Align.START)
         self.swatches.set_vexpand(False)
-        scroll.set_child(self.swatches)
+        main.append(self.swatches)
         self.edits = {}
         self.refresh()
         self.window.present()
-        GLib.timeout_add(200, self.reset_sidebar_scroll)
+        GLib.timeout_add(250, self.update_layout)
 
-    def reset_sidebar_scroll(self):
-        self.sidebar_scroll.get_vadjustment().set_value(0)
-        return False
+    def update_layout(self):
+        narrow = self.window.get_width() < 800
+        if narrow != getattr(self, "last_narrow", None):
+            self.content.set_orientation(Gtk.Orientation.VERTICAL if narrow else Gtk.Orientation.HORIZONTAL)
+            self.content.reorder_child_after(self.main if narrow else self.sidebar_panel, None)
+            self.image_frame.set_visible(not narrow and not self.edit_mode.get_active())
+            self.hint.set_visible(not narrow)
+            self.last_narrow = narrow
+        return True
 
     def choose_image(self, *_):
         dialog = Gtk.FileDialog(title="Choose wallpaper")
@@ -276,16 +314,61 @@ class PaletteApp(Gtk.Application):
         try:
             image = Path(dialog.open_finish(result).get_path())
             seeds = image_seeds(image)
-            self.image, self.seeds = image, seeds
-            self.seed_picker.set_model(Gtk.StringList.new([name for name, _ in self.seeds]))
-            self.seed_picker.set_selected(0)
-            self.path_label.set_text(image.name)
-            self.path_label.set_tooltip_text(str(image))
-            self.refresh()
+            def change():
+                self.image, self.seeds = image, seeds
+                self.restoring = True
+                self.seed_picker.set_model(Gtk.StringList.new([name for name, _ in self.seeds]))
+                self.seed_picker.set_selected(0)
+                self.restoring = False
+                self.path_label.set_text(image.name)
+                self.path_label.set_tooltip_text(str(image))
+                self.refresh()
+            self.confirm_discard(change)
         except GLib.Error:
             pass
         except (OSError, ValueError) as exc:
             self.status.set_text(f"Cannot read image: {exc}")
+
+    def confirm_discard(self, action):
+        if not self.dirty:
+            action()
+            return
+        dialog = Gtk.AlertDialog(message="Discard your colour edits?",
+            detail="The new image or recipe will replace the edited palette.",
+            buttons=["Keep editing", "Discard edits"], cancel_button=0, default_button=0)
+        dialog.choose(self.window, None, lambda d, result: self.discard_chosen(d, result, action))
+
+    def discard_chosen(self, dialog, result, action):
+        try:
+            if dialog.choose_finish(result) == 1:
+                self.dirty = False
+                action()
+        except GLib.Error:
+            pass
+
+    def request_refresh(self, *_):
+        if getattr(self, "restoring", False):
+            return
+        selection = (self.seed_picker.get_selected(), self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
+        previous = getattr(self, "last_selection", selection)
+        if self.dirty:
+            self.restoring = True
+            self.seed_picker.set_selected(previous[0])
+            self.variant.set_selected(previous[1])
+            self.mode.set_selected(previous[2])
+            self.harmony_index = previous[3]
+            self.restoring = False
+            def change():
+                self.restoring = True
+                self.seed_picker.set_selected(selection[0])
+                self.variant.set_selected(selection[1])
+                self.mode.set_selected(selection[2])
+                self.harmony_index = selection[3]
+                self.restoring = False
+                self.refresh()
+            self.confirm_discard(change)
+        else:
+            self.refresh()
 
     def refresh(self, *_):
         try:
@@ -293,6 +376,9 @@ class PaletteApp(Gtk.Application):
             mode = ("dark", "light")[self.mode.get_selected()]
             base = palette_for(self.image, variant, mode, self.seeds[self.seed_picker.get_selected()][1])
             self.palette = harmonize(base, HARMONIES[self.harmony_index], mode)
+            self.dirty = False
+            self.invalid_values.clear()
+            self.last_selection = (self.seed_picker.get_selected(), self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
             self.preview.set_file(Gio.File.new_for_path(str(self.image)))
             self.recipe_hint.set_text({
                 "Material": "Balanced colours drawn from the image.",
@@ -303,10 +389,26 @@ class PaletteApp(Gtk.Application):
                 "Custom": "Start from the image, then edit every colour.",
             }[HARMONIES[self.harmony_index]])
             self.render_swatches()
-            self.status.set_text("Preview only. Your desktop changes when you press Apply.")
+            self.update_sample()
+            self.status.set_text("Preview only. Export JSON or apply to Caelestia.")
         except Exception as exc:
             self.palette = None
             self.status.set_text(f"Preview failed: {exc}")
+
+    def update_sample(self):
+        if not self.palette:
+            return
+        surface = self.palette["surface"]
+        foreground = self.palette["onSurface"]
+        primary = self.palette["primary"]
+        on_primary = self.palette["onPrimary"]
+        self.sample_provider.load_from_data((
+            f".theme-sample {{ background: #{surface}; }}"
+            f".theme-title {{ color: #{foreground}; font-weight: 700; font-size: 17px; }}"
+            f".theme-body {{ color: #{foreground}; }}"
+            f".theme-button {{ background: #{primary}; color: #{on_primary}; padding: 8px; border-radius: 8px; }}"
+        ).encode())
+        self.contrast.set_text(f"Text contrast {contrast_ratio(surface, foreground):.1f}:1 · Button contrast {contrast_ratio(primary, on_primary):.1f}:1")
 
     def render_swatches(self, *_):
         if self.palette is None:
@@ -321,16 +423,18 @@ class PaletteApp(Gtk.Application):
             box.add_css_class("palette-card")
             box.set_valign(Gtk.Align.START)
             paint = Gtk.DrawingArea()
-            paint.set_size_request(125, 72)
+            paint.set_size_request(105, 42)
             rgba = Gdk.RGBA()
             rgba.parse("#" + colour)
             paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
             box.append(paint)
             box.append(Gtk.Label(label=name))
-            entry = Gtk.Entry(text="#" + colour)
+            entry = Gtk.Entry(text=self.invalid_values.get(name, "#" + colour))
             entry.set_width_chars(9)
             entry.connect("changed", self.edit_colour, name, paint)
             entry.set_visible(self.edit_mode.get_active())
+            if name in self.invalid_values:
+                entry.add_css_class("error")
             box.append(entry)
             self.edits[name] = entry
             self.swatches.insert(box, -1)
@@ -345,6 +449,19 @@ class PaletteApp(Gtk.Application):
         self.render_swatches()
 
     def choose_harmony(self, _button, index):
+        previous = self.harmony_index
+        self.harmony_index = index
+        for position, button in enumerate(self.harmony_buttons):
+            button.set_active(position == index)
+        if self.dirty:
+            self.harmony_index = previous
+            for position, button in enumerate(self.harmony_buttons):
+                button.set_active(position == previous)
+            self.confirm_discard(lambda: self.set_harmony(index))
+        else:
+            self.refresh()
+
+    def set_harmony(self, index):
         self.harmony_index = index
         for position, button in enumerate(self.harmony_buttons):
             button.set_active(position == index)
@@ -354,9 +471,14 @@ class PaletteApp(Gtk.Application):
         value = entry.get_text().lstrip("#")
         if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
             entry.add_css_class("error")
+            self.invalid_values[name] = entry.get_text()
+            self.dirty = True
             return
         entry.remove_css_class("error")
+        self.invalid_values.pop(name, None)
         self.palette[name] = value.lower()
+        self.dirty = True
+        self.update_sample()
         rgba = Gdk.RGBA()
         rgba.parse("#" + value)
         paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
@@ -366,7 +488,7 @@ class PaletteApp(Gtk.Application):
         if self.palette is None:
             self.status.set_text("Generate a valid preview first.")
             return
-        if any(entry.has_css_class("error") for entry in self.edits.values()):
+        if self.invalid_values:
             self.status.set_text("Fix invalid HEX values before applying.")
             return
         try:
@@ -401,17 +523,18 @@ class PaletteApp(Gtk.Application):
             self.status.set_text(f"Apply failed; scheme restored. Other theme files may need recovery: {exc}")
 
     def export(self, *_):
-        if self.palette is None or any(entry.has_css_class("error") for entry in self.edits.values()):
+        if self.palette is None or self.invalid_values:
             self.status.set_text("Generate a palette and fix HEX values first.")
             return
+        self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
+            VARIANTS[self.variant.get_selected()], dict(self.palette))
         dialog = Gtk.FileDialog(title="Export palette", initial_name="palette.json")
         dialog.save(self.window, None, self.export_chosen)
 
     def export_chosen(self, dialog, result):
         try:
             path = Path(dialog.save_finish(result).get_path())
-            export_palette(path, self.image, ("dark", "light")[self.mode.get_selected()],
-                VARIANTS[self.variant.get_selected()], self.palette)
+            export_palette(path, *self.export_snapshot)
             self.status.set_text("Palette exported.")
             self.status.set_tooltip_text(str(path))
         except GLib.Error:

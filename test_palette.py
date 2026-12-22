@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, contrast_ratio
 
 
 class PaletteTest(unittest.TestCase):
@@ -27,6 +27,10 @@ class PaletteTest(unittest.TestCase):
             data = json.loads(output.read_text())
             self.assertEqual(data["image"], str(image))
             self.assertEqual(data["colours"], palette)
+
+    def test_contrast_ratio(self):
+        self.assertAlmostEqual(contrast_ratio("ffffff", "000000"), 21.0)
+        self.assertAlmostEqual(contrast_ratio("123456", "123456"), 1.0)
 
 
 if __name__ == "__main__":
