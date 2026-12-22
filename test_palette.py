@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, contrast_ratio, suggested_colours
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours
 
 
 class PaletteTest(unittest.TestCase):
@@ -38,6 +38,14 @@ class PaletteTest(unittest.TestCase):
             self.assertEqual(data["colours"], palette)
             self.assertEqual(data["recipe"], "Digital Accent")
             self.assertEqual(data["custom_colours"], ["a147ef", "35b98f"])
+            restored = load_palette(output)
+            self.assertEqual(restored["image"], image)
+            self.assertEqual(restored["colours"], palette)
+            self.assertEqual(restored["custom_colours"], ["a147ef", "35b98f"])
+            data["colours"]["primary"] = "not-a-colour"
+            output.write_text(json.dumps(data))
+            with self.assertRaises(ValueError):
+                load_palette(output)
             choices = suggested_colours(harmonize(palette, "Digital Accent", "dark"), seeds, "dark")
             self.assertGreaterEqual(len(choices), 12)
             self.assertEqual(len({value for _, value in choices}), len(choices))

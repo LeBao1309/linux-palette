@@ -20,6 +20,8 @@ python palette.py
 
 Choose an image, select one of nine recipes grouped as Modern, Medieval and Eccentric, then use **Fine tune colours** to edit a role. Select its name and choose from photo and recipe suggestions, add arbitrary colours to **My palette**, adjust Hue/Chroma/Tone for that role, open the system colour picker, or enter a HEX value. Each role changes independently. **Export palette JSON** saves the current palette, recipe and My palette colours independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
 
+Use **Open saved palette JSON** to continue editing a previously exported palette. Invalid JSON or colour values are rejected before replacing the current palette. If the original image has moved, the saved colours still load; choose a new image before generating another recipe.
+
 The GUI looks for the current Caelestia wallpaper first, then an image in `~/Pictures/Wallpapers` or `~/Pictures`. You can choose any other image from the GUI.
 
 ## Install launcher

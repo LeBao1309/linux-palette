@@ -182,13 +182,49 @@ def initial_image() -> Path | None:
     return None
 
 
-def export_palette(path: Path, image: Path, mode: str, variant: str,
+def export_palette(path: Path, image: Path | None, mode: str, variant: str,
                    colours: dict[str, str], recipe: str | None = None,
                    custom_colours: list[str] | None = None):
-    payload = {"image": str(image), "mode": mode, "variant": variant,
+    payload = {"image": str(image) if image else None, "mode": mode, "variant": variant,
                "recipe": recipe, "colours": colours,
                "custom_colours": custom_colours or []}
     path.write_text(json.dumps(payload, indent=2) + "\n")
+
+
+def load_palette(path: Path) -> dict:
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("Palette file is too large")
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("Palette JSON must be an object")
+    if data.get("mode") not in ("dark", "light") or data.get("variant") not in VARIANTS:
+        raise ValueError("Unsupported mode or Material style")
+    recipe = data.get("recipe") or "Digital Accent"
+    if recipe not in HARMONIES:
+        raise ValueError("Unsupported colour recipe")
+    colours = data.get("colours")
+    if not isinstance(colours, dict) or len(colours) > 512:
+        raise ValueError("Invalid colours")
+    required = {"primary", "secondary", "tertiary", "surface", "onSurface", "onPrimary"}
+    if not required <= colours.keys():
+        raise ValueError("Palette is missing required colour roles")
+    for name, value in colours.items():
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", name):
+            raise ValueError("Invalid colour role name")
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{6}", value):
+            raise ValueError(f"Invalid HEX colour for {name}")
+    custom = data.get("custom_colours", [])
+    if not isinstance(custom, list) or len(custom) > 256:
+        raise ValueError("Invalid My palette colours")
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{6}", value) for value in custom):
+        raise ValueError("Invalid HEX colour in My palette")
+    image = data.get("image")
+    if image is not None and not isinstance(image, str):
+        raise ValueError("Invalid image path")
+    return {"image": Path(image) if image else None, "mode": data["mode"],
+            "variant": data["variant"], "recipe": recipe,
+            "colours": {name: value.lower() for name, value in colours.items()},
+            "custom_colours": list(dict.fromkeys(value.lower() for value in custom))}
 
 
 class PaletteApp(Gtk.Application):
@@ -267,6 +303,9 @@ class PaletteApp(Gtk.Application):
         self.path_label.set_max_width_chars(34)
         self.path_label.set_tooltip_text(str(self.image) if self.image else "")
         sidebar.append(self.path_label)
+        open_saved = Gtk.Button(label="Open saved palette JSON…")
+        open_saved.connect("clicked", self.open_saved_palette)
+        sidebar.append(open_saved)
 
         sidebar.append(Gtk.Separator())
         sidebar.append(Gtk.Label(label="2 · CHOOSE A LOOK", xalign=0, css_classes=["step"]))
@@ -412,6 +451,53 @@ class PaletteApp(Gtk.Application):
         dialog = Gtk.FileDialog(title="Choose wallpaper")
         dialog.open(self.window, None, self.image_chosen)
 
+    def open_saved_palette(self, *_):
+        dialog = Gtk.FileDialog(title="Open palette JSON")
+        dialog.open(self.window, None, self.saved_palette_chosen)
+
+    def saved_palette_chosen(self, dialog, result):
+        try:
+            path = Path(dialog.open_finish(result).get_path())
+            data = load_palette(path)
+            self.confirm_discard(lambda: self.restore_palette(data, path))
+        except GLib.Error:
+            pass
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.status.set_text(f"Cannot open palette: {exc}")
+
+    def restore_palette(self, data: dict, path: Path):
+        image = data["image"]
+        source_missing = bool(image) and not image.is_file()
+        if image is not None and image.is_file():
+            try:
+                self.seeds = image_seeds(image)
+                self.image = image
+            except (OSError, ValueError):
+                source_missing = True
+        self.restoring = True
+        self.seed_picker.set_model(Gtk.StringList.new([name for name, _ in self.seeds]))
+        self.seed_picker.set_selected(0)
+        self.mode.set_selected(0 if data["mode"] == "dark" else 1)
+        self.variant.set_selected(VARIANTS.index(data["variant"]))
+        self.harmony_index = HARMONIES.index(data["recipe"])
+        self.harmony_picker.set_selected(self.harmony_index)
+        self.restoring = False
+        self.palette = data["colours"]
+        self.custom_colours = data["custom_colours"]
+        self.invalid_values.clear()
+        self.dirty = False
+        self.last_selection = (0, self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
+        self.path_label.set_text(self.image.name if self.image else "Choose an image")
+        self.path_label.set_tooltip_text(str(self.image) if self.image else "")
+        if self.image:
+            self.preview.set_file(Gio.File.new_for_path(str(self.image)))
+        self.recipe_hint.set_text(RECIPE_HINTS[self.harmony_index])
+        self.render_suggestions()
+        self.render_swatches()
+        self.update_sample()
+        self.status.set_text(f"Opened {path.name}. Source image unavailable; choose a new image before generating another recipe."
+            if source_missing else f"Opened {path.name}. Ready to edit or export.")
+
     def image_chosen(self, dialog, result):
         try:
             image = Path(dialog.open_finish(result).get_path())
@@ -436,7 +522,7 @@ class PaletteApp(Gtk.Application):
             action()
             return
         dialog = Gtk.AlertDialog(message="Discard your colour edits?",
-            detail="The new image or recipe will replace the edited palette.",
+            detail="Changing the image, recipe or loaded palette will replace your edits.",
             buttons=["Keep editing", "Discard edits"], cancel_button=0, default_button=0)
         dialog.choose(self.window, None, lambda d, result: self.discard_chosen(d, result, action))
 
@@ -594,10 +680,12 @@ class PaletteApp(Gtk.Application):
         value = "".join(f"{round(channel * 255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
         if value not in self.custom_colours:
             self.custom_colours.append(value)
+            self.dirty = True
             self.render_custom_colours()
 
     def remove_custom_colour(self, _button, colour):
         self.custom_colours.remove(colour)
+        self.dirty = True
         self.render_custom_colours()
 
     def render_custom_colours(self):
@@ -733,6 +821,11 @@ class PaletteApp(Gtk.Application):
         try:
             path = Path(dialog.save_finish(result).get_path())
             export_palette(path, *self.export_snapshot)
+            current = (self.image, ("dark", "light")[self.mode.get_selected()],
+                VARIANTS[self.variant.get_selected()], self.palette,
+                HARMONIES[self.harmony_index], self.custom_colours)
+            if current == self.export_snapshot:
+                self.dirty = False
             self.status.set_text("Palette exported.")
             self.status.set_tooltip_text(str(path))
         except GLib.Error:
