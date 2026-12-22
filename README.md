@@ -18,7 +18,7 @@ On Arch Linux, install the core dependencies with `sudo pacman -S gtk4 python-go
 python palette.py
 ```
 
-Choose an image, select one of nine recipes grouped as Modern, Medieval and Eccentric, then use **Fine tune colours** to pick each colour visually or edit its HEX value. **Export palette JSON** saves the current palette and recipe independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
+Choose an image, select one of nine recipes grouped as Modern, Medieval and Eccentric, then use **Fine tune colours** to edit a role. Select its name and choose from the photo and recipe colour suggestions, open the system colour picker, or enter a HEX value. **Export palette JSON** saves the current palette and recipe independently of Caelestia. **Apply to Caelestia** requires an existing Caelestia installation and saves the prior scheme in Caelestia's state directory before changing it. The image used as a colour source is not set as the wallpaper.
 
 The GUI looks for the current Caelestia wallpaper first, then an image in `~/Pictures/Wallpapers` or `~/Pictures`. You can choose any other image from the GUI.
 

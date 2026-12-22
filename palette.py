@@ -51,6 +51,29 @@ def hct_hex(hue: float, chroma: float, tone: float) -> str:
     return f"{Hct.from_hct(hue % 360, chroma, tone).to_int() & 0xffffff:06x}"
 
 
+def suggested_colours(palette: dict[str, str], seeds: list[tuple[str, Hct | None]],
+                      mode: str) -> list[tuple[str, str]]:
+    families = [("Primary", Hct.from_int(0xff000000 | int(palette["primary"], 16))),
+                ("Secondary", Hct.from_int(0xff000000 | int(palette["secondary"], 16))),
+                ("Tertiary", Hct.from_int(0xff000000 | int(palette["tertiary"], 16)))]
+    families.extend((name, colour) for name, colour in seeds if colour is not None)
+    tones = (30, 50, 70, 90) if mode == "dark" else (20, 40, 65, 85)
+    suggestions = []
+    seen = set()
+    for name, colour in families:
+        for tone in tones:
+            value = hct_hex(colour.hue, max(20, min(colour.chroma, 55)), tone)
+            if value not in seen:
+                suggestions.append((f"{name} · tone {tone}", value))
+                seen.add(value)
+    for tone in tones:
+        value = hct_hex(families[0][1].hue, 4, tone)
+        if value not in seen:
+            suggestions.append((f"Neutral · tone {tone}", value))
+            seen.add(value)
+    return suggestions
+
+
 def harmonize(palette: dict[str, str], harmony: str, mode: str,
               clusters: list[Hct] | None = None) -> dict[str, str]:
     result = dict(palette)
@@ -180,6 +203,7 @@ class PaletteApp(Gtk.Application):
         self.pending_change = None
         self.invalid_values = {}
         self.syncing_picker = False
+        self.active_role = "primary"
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -309,6 +333,16 @@ class PaletteApp(Gtk.Application):
         main.append(self.sample)
         self.contrast = Gtk.Label(xalign=0)
         main.append(self.contrast)
+        self.suggestion_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.suggestion_label = Gtk.Label(xalign=0, css_classes=["step"])
+        self.suggestion_panel.append(self.suggestion_label)
+        self.suggestion_grid = Gtk.FlowBox(column_spacing=4, row_spacing=4,
+            selection_mode=Gtk.SelectionMode.NONE)
+        self.suggestion_grid.set_min_children_per_line(6)
+        self.suggestion_grid.set_max_children_per_line(8)
+        self.suggestion_panel.append(self.suggestion_grid)
+        self.suggestion_panel.set_visible(False)
+        main.append(self.suggestion_panel)
         self.preview = Gtk.Picture()
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_can_shrink(True)
@@ -419,6 +453,7 @@ class PaletteApp(Gtk.Application):
             self.last_selection = (self.seed_picker.get_selected(), self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
             self.preview.set_file(Gio.File.new_for_path(str(self.image)))
             self.recipe_hint.set_text(RECIPE_HINTS[self.harmony_index])
+            self.render_suggestions()
             self.render_swatches()
             self.update_sample()
             self.status.set_text("Preview only. Export JSON or apply to Caelestia.")
@@ -460,7 +495,10 @@ class PaletteApp(Gtk.Application):
             paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
             paint.set_visible(not self.edit_mode.get_active())
             box.append(paint)
-            box.append(Gtk.Label(label=name))
+            role_button = Gtk.Button(label=name)
+            role_button.set_has_frame(False)
+            role_button.connect("clicked", self.select_role, name)
+            box.append(role_button)
             picker = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
             picker.set_rgba(rgba)
             picker.set_size_request(105, 42)
@@ -470,6 +508,9 @@ class PaletteApp(Gtk.Application):
             entry = Gtk.Entry(text=self.invalid_values.get(name, "#" + colour))
             entry.set_width_chars(9)
             entry.connect("changed", self.edit_colour, name, paint, picker)
+            focus = Gtk.EventControllerFocus()
+            focus.connect("enter", lambda _focus, role=name: self.select_role(None, role))
+            entry.add_controller(focus)
             entry.set_visible(self.edit_mode.get_active())
             picker.connect("notify::rgba", self.picker_changed, entry)
             if name in self.invalid_values:
@@ -480,12 +521,42 @@ class PaletteApp(Gtk.Application):
 
     def toggle_edit(self, *_):
         editing = self.edit_mode.get_active()
+        self.suggestion_panel.set_visible(editing)
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
         self.main_heading.set_text("Fine tune each colour" if editing else "Preview")
         self.palette_heading.set_text("Pick a colour or edit its HEX value" if editing else "Palette colours")
         self.edit_mode.set_label("← Back to preview" if editing else "Fine tune colours…")
         self.render_swatches()
+
+    def select_role(self, _button, role):
+        self.active_role = role
+        self.suggestion_label.set_text(f"Suggested colours for {role} · choose one below")
+
+    def render_suggestions(self):
+        while child := self.suggestion_grid.get_first_child():
+            self.suggestion_grid.remove(child)
+        if not self.palette:
+            return
+        mode = ("dark", "light")[self.mode.get_selected()]
+        for label, colour in suggested_colours(self.palette, self.seeds, mode):
+            button = Gtk.Button()
+            button.set_size_request(34, 34)
+            button.set_tooltip_text(f"{label}: #{colour}")
+            paint = Gtk.DrawingArea()
+            paint.set_size_request(26, 26)
+            rgba = Gdk.RGBA()
+            rgba.parse("#" + colour)
+            paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, 1), cr.rectangle(0, 0, w, h), cr.fill()))
+            button.set_child(paint)
+            button.connect("clicked", self.choose_suggestion, colour)
+            self.suggestion_grid.insert(button, -1)
+        self.select_role(None, self.active_role)
+
+    def choose_suggestion(self, _button, colour):
+        entry = self.edits.get(self.active_role)
+        if entry is not None:
+            entry.set_text("#" + colour)
 
     def choose_harmony(self, *_):
         if getattr(self, "restoring", False):
