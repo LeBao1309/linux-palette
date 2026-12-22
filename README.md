@@ -42,14 +42,15 @@ The GUI looks for the current Caelestia wallpaper when available, then an image 
 
 ### Arch Linux / CachyOS (AUR)
 
-When the `linux-palette` AUR package is published, install and update it with:
+New AUR account registration is currently closed, so the package is not yet listed in AUR. Install the reviewed local `PKGBUILD` with `yay` (which also resolves its AUR dependencies):
 
 ```sh
-yay -S linux-palette
+git clone https://github.com/LeBao1309/linux-palette.git
+yay -Bi linux-palette/packaging/aur
 linux-palette
 ```
 
-The package installs a desktop launcher and the `linux-palette` command. It uses system Python packages and does not run a service. The AUR package depends on `python-materialyoucolor`, which `yay` resolves from AUR. To remove it, run `yay -Rns linux-palette`.
+The package installs a desktop launcher and the `linux-palette` command. It uses system Python packages and does not run a service. To update, run `git -C linux-palette pull` and `yay -Bi linux-palette/packaging/aur` after a new version is released. To remove it, run `yay -Rns linux-palette`. The package will be submitted to AUR when account registration is available.
 
 ### User-local install from source
 
