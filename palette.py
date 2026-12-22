@@ -687,6 +687,7 @@ class PaletteApp(Gtk.Application):
     def set_candidate(self, colour):
         if not re.fullmatch(r"[0-9a-fA-F]{6}", colour):
             return
+        self.field_selection = None
         self.candidate_colour = colour.lower()
         if self.palette and self.candidate_colour != self.palette[self.active_role]:
             self.role_drafts[self.active_role] = self.candidate_colour
@@ -729,8 +730,9 @@ class PaletteApp(Gtk.Application):
             cr.fill()
         if self.candidate_colour:
             hct = Hct.from_int(0xff000000 | int(self.candidate_colour,16))
-            x = min(width-5,hct.chroma/120*width)
-            y = min(height-5,(100-hct.tone)/100*height)
+            position = getattr(self, "field_selection", None)
+            x = min(width-5, max(5, position[0]*width if position else hct.chroma/120*width))
+            y = min(height-5, max(5, position[1]*height if position else (100-hct.tone)/100*height))
             cr.set_source_rgb(0,0,0)
             cr.set_line_width(4)
             cr.arc(x,y,6,0,6.2832)
@@ -753,9 +755,12 @@ class PaletteApp(Gtk.Application):
 
     def color_field_pick(self, x, y):
         width, height = max(1,self.color_field.get_width()), max(1,self.color_field.get_height())
+        position = (max(0,min(1,x/width)), max(0,min(1,y/height)))
         chroma = max(0,min(120,x/width*120))
         tone = max(0,min(100,100-y/height*100))
         self.set_candidate(hct_hex(self.studio_hue.get_value(),chroma,tone))
+        self.field_selection = position
+        self.color_field.queue_draw()
 
     def mix_ratio_changed(self, *_):
         if self.syncing_studio or not self.palette:
