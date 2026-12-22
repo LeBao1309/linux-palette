@@ -19,7 +19,7 @@ python3 -m venv --system-site-packages .venv
 .venv/bin/python install.py
 ```
 
-Example distribution packages: Ubuntu 24.04: `python3-gi gir1.2-gtk-4.0 python3-pil python3-venv`; Fedora: `python3-gobject gtk4 python3-pillow`; Arch: `python-gobject gtk4 python-pillow`. Use your distribution's package manager to install them. The application has no background service.
+Example distribution packages: Ubuntu 24.04: `python3-gi gir1.2-gtk-4.0 python3-pil python3-venv`; Fedora: `python3-gobject gobject-introspection gtk4 python3-pillow`; Arch: `python-gobject gtk4 python-pillow`. Use your distribution's package manager to install them. The application has no background service.
 
 ## Run
 
