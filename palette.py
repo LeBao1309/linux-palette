@@ -179,6 +179,7 @@ class PaletteApp(Gtk.Application):
         self.dirty = False
         self.pending_change = None
         self.invalid_values = {}
+        self.syncing_picker = False
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
@@ -457,12 +458,20 @@ class PaletteApp(Gtk.Application):
             rgba = Gdk.RGBA()
             rgba.parse("#" + colour)
             paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
+            paint.set_visible(not self.edit_mode.get_active())
             box.append(paint)
             box.append(Gtk.Label(label=name))
+            picker = Gtk.ColorDialogButton.new(Gtk.ColorDialog())
+            picker.set_rgba(rgba)
+            picker.set_size_request(105, 42)
+            picker.set_tooltip_text(f"Pick {name} colour")
+            picker.set_visible(self.edit_mode.get_active())
+            box.append(picker)
             entry = Gtk.Entry(text=self.invalid_values.get(name, "#" + colour))
             entry.set_width_chars(9)
-            entry.connect("changed", self.edit_colour, name, paint)
+            entry.connect("changed", self.edit_colour, name, paint, picker)
             entry.set_visible(self.edit_mode.get_active())
+            picker.connect("notify::rgba", self.picker_changed, entry)
             if name in self.invalid_values:
                 entry.add_css_class("error")
             box.append(entry)
@@ -474,7 +483,7 @@ class PaletteApp(Gtk.Application):
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
         self.main_heading.set_text("Fine tune each colour" if editing else "Preview")
-        self.palette_heading.set_text("Click a HEX value to edit it" if editing else "Palette colours")
+        self.palette_heading.set_text("Pick a colour or edit its HEX value" if editing else "Palette colours")
         self.edit_mode.set_label("← Back to preview" if editing else "Fine tune colours…")
         self.render_swatches()
 
@@ -484,7 +493,14 @@ class PaletteApp(Gtk.Application):
         self.harmony_index = self.harmony_picker.get_selected()
         self.request_refresh()
 
-    def edit_colour(self, entry, name, paint):
+    def picker_changed(self, picker, _param, entry):
+        if self.syncing_picker:
+            return
+        rgba = picker.get_rgba()
+        value = "#" + "".join(f"{round(channel * 255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
+        entry.set_text(value)
+
+    def edit_colour(self, entry, name, paint, picker):
         value = entry.get_text().lstrip("#")
         if not re.fullmatch(r"[0-9a-fA-F]{6}", value):
             entry.add_css_class("error")
@@ -498,6 +514,9 @@ class PaletteApp(Gtk.Application):
         self.update_sample()
         rgba = Gdk.RGBA()
         rgba.parse("#" + value)
+        self.syncing_picker = True
+        picker.set_rgba(rgba)
+        self.syncing_picker = False
         paint.set_draw_func(lambda _a, cr, w, h, c=rgba: (cr.set_source_rgba(c.red, c.green, c.blue, c.alpha), cr.rectangle(0, 0, w, h), cr.fill()))
         paint.queue_draw()
 
