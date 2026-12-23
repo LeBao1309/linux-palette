@@ -1,6 +1,6 @@
 # Maintainer: LeBao1309
 pkgname=linux-palette
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Create, edit, and export image-derived colour palettes with GTK 4'
 arch=('any')
@@ -8,7 +8,7 @@ url='https://github.com/LeBao1309/linux-palette'
 license=('MIT')
 depends=('python' 'python-gobject' 'python-pillow' 'python-materialyoucolor' 'gtk4' 'gobject-introspection-runtime')
 source=("${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz")
-sha256sums=('21a0469fc7378250115be2c11a7e9136513fdb35300ae3f66e5fd78771473796')
+sha256sums=('9da9b82bb5df668e555c20344c881f57196de85ac247a8b68600c11b38651b02')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
