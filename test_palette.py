@@ -1,14 +1,31 @@
 import tempfile
 import unittest
 import json
+import math
+from itertools import combinations
 from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour, blend_hex, triangle_mix, kde_scheme
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour, blend_hex, triangle_mix, kde_scheme, _oklab
 
 
 class PaletteTest(unittest.TestCase):
+    def test_nine_styles_have_distinct_outputs(self):
+        roles = ("primary", "secondary", "tertiary", "surface")
+        with tempfile.TemporaryDirectory() as temp:
+            image = Path(temp) / "sample.png"
+            for seed in ("#138ca7", "#b34444", "#d9bd48", "#777777"):
+                Image.new("RGB", (16, 16), seed).save(image)
+                for mode in ("light", "dark"):
+                    base = palette_for(image, "tonalspot", mode)
+                    palettes = {name: harmonize(base, name, mode) for name in HARMONIES}
+                    for first, second in combinations(HARMONIES, 2):
+                        distance = sum(math.dist(_oklab(palettes[first][role]),
+                                                 _oklab(palettes[second][role]))
+                                       for role in roles) / len(roles)
+                        self.assertGreater(distance, .075, (seed, mode, first, second))
+
     def test_kde_scheme_uses_palette_roles(self):
         scheme = kde_scheme({"surface": "112233", "onSurface": "ffffff", "primary": "abcdef",
                              "secondary": "123456", "onPrimary": "000000", "surfaceContainer": "445566",

@@ -27,7 +27,7 @@ Example distribution packages: Ubuntu 24.04: `python3-gi gir1.2-gtk-4.0 python3-
 python3 palette.py
 ```
 
-Choose an image and one of nine recipes grouped as Modern, Medieval and Eccentric. Open **Color Studio**, select a colour role, then preview a candidate in either tab:
+Choose an image and one of nine independent colour styles. Each style sets its own relationships among accents, tonal levels and surface colour. Open **Color Studio**, select a colour role, then preview a candidate in either tab:
 
 - **Pick:** click or drag in the Chroma/Tone field, adjust Hue, enter a HEX value, or click a saved/image swatch.
 - **Mix:** choose colours A, B and C with the colour pickers or click swatches into the selected slot. Click or drag in the triangle: corners keep a source colour, edges blend two, and the centre blends all three. Arrow keys move the selected point; Tone lightens or darkens the result. Mixing uses digital OKLab interpolation, not physical paint simulation.

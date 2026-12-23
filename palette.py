@@ -28,17 +28,16 @@ VARIANTS = ("tonalspot", "vibrant", "expressive", "fidelity", "fruitsalad", "mon
 HARMONIES = ("Editorial Mono", "Digital Accent", "Gallery Contrast",
              "Illuminated Manuscript", "Cathedral Glass", "Heraldic Banner",
              "Acid Orchid", "Glitch Duotone", "Candy Brutalism")
-RECIPE_GROUPS = ("Modern",) * 3 + ("Medieval",) * 3 + ("Eccentric",) * 3
 RECIPE_HINTS = (
-    "Quiet, image-tinted neutrals for long reading sessions.",
-    "One vivid colour from the image, with restrained support.",
-    "A near-neutral gallery canvas with a measured opposing accent.",
-    "Image-coloured ink, warm parchment and a small gold accent.",
-    "Two jewel hues found in the image, framed by quiet stone.",
-    "A heraldic emblem, counter-colour and restrained gold.",
-    "An unexpected orchid-like shift from the image's vivid hue.",
-    "A deliberate digital clash of two opposing colours.",
-    "Playful colour clusters from the image, kept off text surfaces.",
+    "One hue across a quiet tonal ladder; almost no competing colour.",
+    "One saturated digital accent with muted supporting roles.",
+    "A stark neutral canvas with one distant contrasting accent.",
+    "Warm parchment, dark ink and restrained gold.",
+    "Dense jewel colours against a stone-like surface.",
+    "Bold field colour, pale counter-colour and metallic highlight.",
+    "Cold pastel surface with sharp orchid accents.",
+    "Two opposing neon hues and deliberately split lightness.",
+    "Three loud colours on a soft, playful surface.",
 )
 SWATCHES = ("primary", "primaryContainer", "onPrimary", "secondary", "secondaryContainer", "onSecondary", "tertiary", "tertiaryContainer", "onTertiary", "surface", "surfaceContainer", "onSurface", "error")
 MIX_BACKGROUND = "f4f1eb"
@@ -184,31 +183,31 @@ def harmonize(palette: dict[str, str], harmony: str, mode: str,
     warm = min(candidates, key=lambda c: distance(c.hue, 80), default=None)
     gold = warm.hue if warm and distance(warm.hue, 80) <= 45 else 80
     gold_chroma = 36 if warm and distance(warm.hue, 80) <= 45 else 18
+    # Each recipe defines hue, chroma and light/dark tone per role, then its own surface.
     recipes = {
-        "Editorial Mono": ((h, 34), (h + 8, 12), (distant, 24), (h, 3)),
-        "Digital Accent": ((vivid.hue, 56), (h, 22), (vivid.hue + 120, 28), (h, 5)),
-        "Gallery Contrast": ((h, 42), (distant, 26), (h + 30, 14), (h, 1)),
-        "Illuminated Manuscript": ((h, 42), (gold, 38), (h + 155, 25), (75, 7)),
-        "Cathedral Glass": ((vivid.hue, 55), (distant, 50), ((vivid.hue + distant) / 2, 35), (h, 4)),
-        "Heraldic Banner": ((h, 52), (h + 180, 42), (gold, gold_chroma), (h, 5)),
-        "Acid Orchid": ((vivid.hue + 150, 55), (vivid.hue, 32), (vivid.hue + 300, 45), (vivid.hue + 180, 5)),
-        "Glitch Duotone": ((h, 48), (h + 175, 50), (h + 185, 25), (h + 90, 7)),
-        "Candy Brutalism": ((vivid.hue, 60), (distant, 52 if mode == "dark" else 38),
-                             (vivid.hue + 225, 44 if mode == "dark" else 30), (h, 3)),
+        "Editorial Mono": ((h, 10, 28, 84), (h + 4, 5, 52, 62), (h - 4, 12, 72, 42), (h, 2, 98, 8)),
+        "Digital Accent": ((vivid.hue, 70, 55, 78), (h, 4, 78, 42), (vivid.hue + 120, 8, 25, 65), (h, 2, 98, 11)),
+        "Gallery Contrast": ((h, 4, 10, 91), (distant, 65, 80, 35), (h + 30, 3, 55, 70), (h, 0, 99, 3)),
+        "Illuminated Manuscript": ((h, 22, 25, 80), (gold, 36, 59, 70), (h + 155, 38, 43, 60), (75, 12, 94, 17)),
+        "Cathedral Glass": ((vivid.hue, 70, 44, 52), (distant, 70, 36, 43), (gold, 60, 68, 80), (h, 4, 90, 10)),
+        "Heraldic Banner": ((h, 65, 38, 60), (h + 180, 18, 86, 90), (gold, max(gold_chroma, 40), 70, 52), (h, 28, 88, 25)),
+        "Acid Orchid": ((vivid.hue + 150, 70, 65, 75), (vivid.hue, 12, 35, 55), (vivid.hue + 300, 65, 55, 65), (vivid.hue + 180, 9, 94, 12)),
+        "Glitch Duotone": ((h, 65, 35, 80), (h + 180, 65, 75, 48), (h + 90, 8, 20, 87), (h + 90, 15, 95, 7)),
+        "Candy Brutalism": ((vivid.hue, 75, 55, 85), (distant, 70, 65, 78), (vivid.hue + 225, 70, 50, 68), (h, 10, 93, 18)),
     }
     primary, secondary, tertiary, surface = recipes[harmony]
-    accent_tone = 78 if mode == "dark" else 40
-    for role, (hue, chroma) in zip(("primary", "secondary", "tertiary"),
+    for role, (hue, chroma, light_tone, dark_tone) in zip(("primary", "secondary", "tertiary"),
                                     (primary, secondary, tertiary)):
-        colour = hct_hex(hue, chroma, accent_tone)
+        colour = hct_hex(hue, chroma, dark_tone if mode == "dark" else light_tone)
         result[role] = colour
         result[role + "Container"] = hct_hex(hue, chroma * .6, 28 if mode == "dark" else 90)
         result["on" + role.title()] = "000000" if contrast_ratio(colour, "000000") >= 4.5 else "ffffff"
         container = result[role + "Container"]
         result["on" + role.title() + "Container"] = "000000" if contrast_ratio(container, "000000") >= 4.5 else "ffffff"
-    surface_hue, surface_chroma = surface
-    result["surface"] = hct_hex(surface_hue, surface_chroma, 9 if mode == "dark" else 97)
-    result["surfaceContainer"] = hct_hex(surface_hue, surface_chroma + 2, 15 if mode == "dark" else 92)
+    surface_hue, surface_chroma, light_surface_tone, dark_surface_tone = surface
+    surface_tone = dark_surface_tone if mode == "dark" else light_surface_tone
+    result["surface"] = hct_hex(surface_hue, surface_chroma, surface_tone)
+    result["surfaceContainer"] = hct_hex(surface_hue, surface_chroma + 2, min(99, surface_tone + (6 if mode == "dark" else -5)))
     result["onSurface"] = hct_hex(surface_hue, 2, 92 if mode == "dark" else 12)
     if contrast_ratio(result["surface"], result["onSurface"]) < 4.5:
         result["onSurface"] = "ffffff" if mode == "dark" else "000000"
@@ -448,8 +447,7 @@ class PaletteApp(Gtk.Application):
         self.mode.set_selected(0)
         self.mode.connect("notify::selected", self.request_refresh)
         self.harmony_index = 1
-        self.harmony_picker = Gtk.DropDown.new_from_strings(
-            [f"{group} · {name}" for group, name in zip(RECIPE_GROUPS, HARMONIES)])
+        self.harmony_picker = Gtk.DropDown.new_from_strings(HARMONIES)
         self.harmony_picker.set_selected(1)
         self.harmony_picker.connect("notify::selected", self.choose_harmony)
         sidebar.append(self.harmony_picker)
