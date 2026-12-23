@@ -25,19 +25,13 @@ from materialyoucolor.scheme import SchemeTonalSpot, SchemeVibrant, SchemeExpres
 from PIL import Image
 
 VARIANTS = ("tonalspot", "vibrant", "expressive", "fidelity", "fruitsalad", "monochrome", "neutral", "rainbow", "content")
-HARMONIES = ("Editorial Mono", "Digital Accent", "Gallery Contrast",
-             "Illuminated Manuscript", "Cathedral Glass", "Heraldic Banner",
-             "Acid Orchid", "Glitch Duotone", "Candy Brutalism")
+HARMONIES = ("Editorial Mono", "Gallery Contrast", "Metallic Paper", "Heatwave", "Duotone Glitch", "Wallpaper Mosaic", "Split Complement", "Balanced Triangle", "Signal Point")
 RECIPE_HINTS = (
-    "One hue across a quiet tonal ladder; almost no competing colour.",
-    "One saturated digital accent with muted supporting roles.",
-    "A stark neutral canvas with one distant contrasting accent.",
-    "Warm parchment, dark ink and restrained gold.",
-    "Dense jewel colours against a stone-like surface.",
-    "Bold field colour, pale counter-colour and metallic highlight.",
-    "Cold pastel surface with sharp orchid accents.",
-    "Two opposing neon hues and deliberately split lightness.",
-    "Three loud colours on a soft, playful surface.",
+    "One hue, ordered by tone.", "Neutral canvas with a single contrast accent.",
+    "Warm paper, ink and restrained gold.", "Nearby hues with a tonal rhythm.",
+    "Opposing hues with split lightness.", "Several restrained colours from the wallpaper.",
+    "One base hue and two split complements.", "Three balanced hues with one lead accent.",
+    "One vivid accent on a quiet surface.",
 )
 SWATCHES = ("primary", "primaryContainer", "onPrimary", "secondary", "secondaryContainer", "onSecondary", "tertiary", "tertiaryContainer", "onTertiary", "surface", "surfaceContainer", "onSurface", "error")
 MIX_BACKGROUND = "f4f1eb"
@@ -183,17 +177,17 @@ def harmonize(palette: dict[str, str], harmony: str, mode: str,
     warm = min(candidates, key=lambda c: distance(c.hue, 80), default=None)
     gold = warm.hue if warm and distance(warm.hue, 80) <= 45 else 80
     gold_chroma = 36 if warm and distance(warm.hue, 80) <= 45 else 18
-    # Each recipe defines hue, chroma and light/dark tone per role, then its own surface.
+    # Previewed recipes: hue, chroma, light tone, dark tone.
     recipes = {
         "Editorial Mono": ((h, 10, 28, 84), (h + 4, 5, 52, 62), (h - 4, 12, 72, 42), (h, 2, 98, 8)),
-        "Digital Accent": ((vivid.hue, 70, 55, 78), (h, 4, 78, 42), (vivid.hue + 120, 8, 25, 65), (h, 2, 98, 11)),
         "Gallery Contrast": ((h, 4, 10, 91), (distant, 65, 80, 35), (h + 30, 3, 55, 70), (h, 0, 99, 3)),
-        "Illuminated Manuscript": ((h, 22, 25, 80), (gold, 36, 59, 70), (h + 155, 38, 43, 60), (75, 12, 94, 17)),
-        "Cathedral Glass": ((vivid.hue, 70, 44, 52), (distant, 70, 36, 43), (gold, 60, 68, 80), (h, 4, 90, 10)),
-        "Heraldic Banner": ((h, 65, 38, 60), (h + 180, 18, 86, 90), (gold, max(gold_chroma, 40), 70, 52), (h, 28, 88, 25)),
-        "Acid Orchid": ((vivid.hue + 150, 70, 65, 75), (vivid.hue, 12, 35, 55), (vivid.hue + 300, 65, 55, 65), (vivid.hue + 180, 9, 94, 12)),
-        "Glitch Duotone": ((h, 65, 35, 80), (h + 180, 65, 75, 48), (h + 90, 8, 20, 87), (h + 90, 15, 95, 7)),
-        "Candy Brutalism": ((vivid.hue, 75, 55, 85), (distant, 70, 65, 78), (vivid.hue + 225, 70, 50, 68), (h, 10, 93, 18)),
+        "Metallic Paper": ((h, 24, 30, 76), (gold, 32, 58, 68), (h + 155, 24, 42, 58), (75, 10, 95, 16)),
+        "Heatwave": ((h, 52, 28, 78), (h - 55, 42, 65, 55), (h + 55, 38, 82, 42), (h + 8, 5, 97, 11)),
+        "Duotone Glitch": ((h, 48, 34, 78), (h + 180, 50, 74, 48), (h + 90, 10, 20, 88), (h + 90, 8, 96, 8)),
+        "Wallpaper Mosaic": ((vivid.hue, 48, 42, 72), (distant, 32, 68, 48), (gold, 28, 58, 70), (h, 18, 86, 27)),
+        "Split Complement": ((h, 60, 28, 82), (h + 150, 55, 78, 42), (h - 150, 42, 48, 70), (h + 150, 10, 94, 17)),
+        "Balanced Triangle": ((h, 65, 60, 55), (h + 120, 55, 30, 80), (h + 240, 55, 82, 35), (h + 240, 14, 91, 20)),
+        "Signal Point": ((vivid.hue, 72, 52, 76), (h, 8, 42, 70), (vivid.hue + 18, 22, 64, 58), (h, 0, 99, 4)),
     }
     primary, secondary, tertiary, surface = recipes[harmony]
     for role, (hue, chroma, light_tone, dark_tone) in zip(("primary", "secondary", "tertiary"),
@@ -296,9 +290,25 @@ def load_palette(path: Path) -> dict:
         raise ValueError("Palette JSON must be an object")
     if data.get("mode") not in ("dark", "light") or data.get("variant") not in VARIANTS:
         raise ValueError("Unsupported mode or Material style")
-    recipe = data.get("recipe") or "Digital Accent"
+    recipe = data.get("recipe") or "Signal Point"
+    legacy_recipes = {
+        "Digital Accent": "Signal Point",
+        "Điểm Tín Hiệu": "Signal Point",
+        "Illuminated Manuscript": "Metallic Paper",
+        "Giấy Kim Loại": "Metallic Paper",
+        "Cathedral Glass": "Wallpaper Mosaic",
+        "Dải Nhiệt": "Heatwave",
+        "Heraldic Banner": "Split Complement",
+        "Acid Orchid": "Balanced Triangle",
+        "Glitch Duotone": "Duotone Glitch",
+        "Nhiễu Hai Màu": "Duotone Glitch",
+        "Tam Giác Cân": "Balanced Triangle",
+        "Candy Brutalism": "Balanced Triangle",
+    }
+    recipe = legacy_recipes.get(recipe, recipe)
     if recipe not in HARMONIES:
         raise ValueError("Unsupported colour recipe")
+    data["recipe"] = recipe
     colours = data.get("colours")
     if not isinstance(colours, dict) or len(colours) > 512:
         raise ValueError("Invalid colours")
@@ -626,9 +636,14 @@ class PaletteApp(Gtk.Application):
         pick.append(hue_row)
         mix = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.studio_stack.add_titled(mix, "mix", "Mix")
-        self.mix_pickers = [Gtk.ColorButton() for _ in range(3)]
+        self.mix_pickers = [Gtk.Entry() for _ in range(3)]
         source_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         for name, picker in zip("ABC", self.mix_pickers):
+            picker.set_text("#ffffff")
+            picker.set_width_chars(8)
+            picker.set_max_width_chars(9)
+            picker.set_tooltip_text(f"Enter colour {name} as a six-digit HEX value")
+            picker.connect("changed", self.mix_picker_changed)
             source_row.append(Gtk.Label(label=name))
             source_row.append(picker)
         self.mix_source = Gtk.DropDown.new_from_strings(("Swatches → A", "Swatches → B", "Swatches → C"))
@@ -658,8 +673,6 @@ class PaletteApp(Gtk.Application):
         mix.append(self.mix_tone)
         self.mix_result_label = Gtk.Label(xalign=0)
         mix.append(self.mix_result_label)
-        for picker in self.mix_pickers:
-            picker.connect("notify::rgba", self.mix_ratio_changed)
         self.mix_tone.connect("value-changed", self.mix_ratio_changed)
         self.studio_stack.connect("notify::visible-child-name", self.mix_ratio_changed)
         compare = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -869,6 +882,8 @@ class PaletteApp(Gtk.Application):
         if self.syncing_studio or not self.palette:
             return
         colours = self.mix_colours()
+        if colours is None:
+            return
         base = triangle_mix(colours, self.mix_point)
         lab = _oklab(base)
         colour = _from_oklab(max(0, min(1, lab[0] + self.mix_tone.get_value()/100)), lab[1], lab[2]) if self.mix_tone.get_value() else base
@@ -879,8 +894,14 @@ class PaletteApp(Gtk.Application):
             self.set_candidate(colour)
 
     def mix_colours(self):
-        return ["".join(f"{round(channel*255):02x}" for channel in (rgba.red, rgba.green, rgba.blue))
-                for rgba in (picker.get_rgba() for picker in self.mix_pickers)]
+        values = [picker.get_text().removeprefix("#") for picker in self.mix_pickers]
+        return [value.lower() for value in values] if all(re.fullmatch(r"[0-9a-fA-F]{6}", value) for value in values) else None
+
+    def mix_picker_changed(self, *_):
+        for picker in self.mix_pickers:
+            valid = bool(re.fullmatch(r"#?[0-9a-fA-F]{6}", picker.get_text()))
+            picker.remove_css_class("error") if valid else picker.add_css_class("error")
+        self.mix_ratio_changed()
 
     def mix_vertices(self, width, height):
         return ((width/2, 8), (8, height-8), (width-8, height-8))
@@ -888,6 +909,8 @@ class PaletteApp(Gtk.Application):
     def draw_mix_triangle(self, _area, cr, width, height):
         vertices = self.mix_vertices(width, height)
         colours = self.mix_colours()
+        if colours is None:
+            return
         step = 7
         for y in range(0, height, step):
             for x in range(0, width, step):
@@ -1055,7 +1078,7 @@ class PaletteApp(Gtk.Application):
             triangle = data["triangle"]
             self.syncing_studio = True
             for picker, colour in zip(self.mix_pickers, triangle["colours"]):
-                rgba = Gdk.RGBA(); rgba.parse("#" + colour); picker.set_rgba(rgba)
+                picker.set_text("#" + colour)
             total = sum(triangle["weights"])
             self.mix_point = tuple(weight/total for weight in triangle["weights"])
             self.mix_tone.set_value(triangle["tone"])
@@ -1162,7 +1185,7 @@ class PaletteApp(Gtk.Application):
             if not getattr(self, "mix_initialised", False):
                 self.syncing_studio = True
                 for picker, value in zip(self.mix_pickers, (self.palette["primary"], self.palette["secondary"], self.palette["tertiary"])):
-                    rgba = Gdk.RGBA(); rgba.parse("#" + value); picker.set_rgba(rgba)
+                    picker.set_text("#" + value)
                 self.syncing_studio = False
                 self.mix_initialised = True
             self.mix_ratio_changed()
@@ -1273,8 +1296,7 @@ class PaletteApp(Gtk.Application):
     def studio_swatch_clicked(self, _button, colour):
         if self.studio_stack.get_visible_child_name() == "mix":
             picker = self.mix_pickers[self.mix_source.get_selected()]
-            rgba = Gdk.RGBA(); rgba.parse("#" + colour)
-            picker.set_rgba(rgba)
+            picker.set_text("#" + colour)
             self.mix_source.set_selected((self.mix_source.get_selected() + 1) % 3)
             self.mix_ratio_changed()
         else:
@@ -1304,6 +1326,9 @@ class PaletteApp(Gtk.Application):
             return
         if self.role_drafts:
             self.status.set_text("Use or discard the Color Studio preview before applying.")
+            return
+        if self.mix_colours() is None:
+            self.status.set_text("Enter valid HEX colours for A, B and C before applying.")
             return
         try:
             from caelestia.utils.paths import scheme_path
@@ -1460,6 +1485,9 @@ class PaletteApp(Gtk.Application):
             return
         if self.role_drafts:
             self.status.set_text("Use or discard the Color Studio preview before exporting.")
+            return
+        if self.mix_colours() is None:
+            self.status.set_text("Enter valid HEX colours for A, B and C before exporting.")
             return
         self.export_snapshot = (self.image, ("dark", "light")[self.mode.get_selected()],
             VARIANTS[self.variant.get_selected()], dict(self.palette), HARMONIES[self.harmony_index],

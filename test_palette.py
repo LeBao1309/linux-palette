@@ -56,21 +56,26 @@ class PaletteTest(unittest.TestCase):
                             signatures.add(tuple(result[role] for role in ("primary", "secondary", "tertiary", "surface")))
                 self.assertEqual(len(signatures), 9)
             output = Path(temp) / "palette.json"
-            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", ["a147ef", "35b98f"],
+            export_palette(output, image, "dark", "tonalspot", palette, "Signal Point", ["a147ef", "35b98f"],
                            [("ff0000", 50.0, 60.0), ("0000ff", 55.0, 60.0)])
             data = json.loads(output.read_text())
             self.assertEqual(data["image"], str(image))
             self.assertEqual(data["colours"], palette)
-            self.assertEqual(data["recipe"], "Digital Accent")
+            self.assertEqual(data["recipe"], "Signal Point")
             self.assertEqual(data["custom_colours"], ["a147ef", "35b98f"])
             restored = load_palette(output)
+            legacy = json.loads(output.read_text())
+            legacy["recipe"] = "Điểm Tín Hiệu"
+            output.write_text(json.dumps(legacy))
+            self.assertEqual(load_palette(output)["recipe"], "Signal Point")
+            output.write_text(json.dumps(data))
             self.assertEqual(restored["image"], image)
             self.assertEqual(restored["colours"], palette)
             self.assertEqual(restored["custom_colours"], ["a147ef", "35b98f"])
             self.assertEqual(restored["mix_strokes"], [("ff0000", 50.0, 60.0), ("0000ff", 55.0, 60.0)])
             triangle = {"colours": ["ff0000", "00ff00", "0000ff"],
                         "weights": [0.2, 0.3, 0.5], "tone": 12}
-            export_palette(output, image, "dark", "tonalspot", palette, "Digital Accent", [], [], triangle)
+            export_palette(output, image, "dark", "tonalspot", palette, "Signal Point", [], [], triangle)
             self.assertEqual(load_palette(output)["triangle"], triangle)
             data = json.loads(output.read_text())
             data["triangle"]["weights"] = [-1, 1, 1]
@@ -87,7 +92,7 @@ class PaletteTest(unittest.TestCase):
             output.write_text(json.dumps(data))
             with self.assertRaises(ValueError):
                 load_palette(output)
-            choices = suggested_colours(harmonize(palette, "Digital Accent", "dark"), seeds, "dark")
+            choices = suggested_colours(harmonize(palette, "Signal Point", "dark"), seeds, "dark")
             self.assertGreaterEqual(len(choices), 12)
             self.assertEqual(len({value for _, value in choices}), len(choices))
 
