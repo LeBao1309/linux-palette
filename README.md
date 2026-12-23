@@ -40,6 +40,17 @@ The GUI looks for the current Caelestia wallpaper when available, then an image 
 
 ## Install launcher
 
+### Flatpak (distribution-independent)
+
+The Flatpak package uses the GNOME runtime for GTK 4 and bundles the Python libraries, so it can run on distributions that provide Flatpak without matching system Python packages. From the repository root, build and install it with:
+
+```sh
+flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.LeBao1309.LinuxPalette.yml
+flatpak run io.github.LeBao1309.LinuxPalette
+```
+
+The sandbox can read files under the home directory. Live desktop theme integration is disabled in Flatpak; palette preview and export remain available.
+
 ### Arch Linux / CachyOS (AUR)
 
 New AUR account registration is currently closed, so the package is not yet listed in AUR. Install the reviewed local `PKGBUILD` with `yay` (which also resolves its AUR dependencies):
@@ -66,7 +77,7 @@ The launcher starts `io.github.LeBao1309.LinuxPalette`. The application runs wit
 
 ## Scope
 
-JSON export works without Caelestia. Direct theme application currently supports Caelestia only. GNOME, KDE and other desktops have different theme APIs and are not modified by this application.
+JSON export works on any desktop. Live preview supports Caelestia and KDE Plasma when their session APIs are available. Plasma components only change when the active Plasma Style follows the system color scheme. GNOME and standalone Wayland bars are not yet supported because their palette APIs are limited or specific to each bar application.
 
 ## License
 

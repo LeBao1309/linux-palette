@@ -5,10 +5,17 @@ from pathlib import Path
 
 from PIL import Image
 
-from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour, blend_hex, triangle_mix
+from palette import HARMONIES, VARIANTS, harmonize, image_seeds, palette_for, export_palette, load_palette, contrast_ratio, suggested_colours, mixed_colour, blend_hex, triangle_mix, kde_scheme
 
 
 class PaletteTest(unittest.TestCase):
+    def test_kde_scheme_uses_palette_roles(self):
+        scheme = kde_scheme({"surface": "112233", "onSurface": "ffffff", "primary": "abcdef",
+                             "secondary": "123456", "onPrimary": "000000", "surfaceContainer": "445566",
+                             "surfaceContainerHigh": "778899"}, "LinuxPalettePreview-test")
+        self.assertIn("[Colors:Window]\nBackgroundNormal=17,34,51", scheme)
+        self.assertIn("[Colors:Selection]\nBackgroundNormal=171,205,239\nForegroundNormal=0,0,0", scheme)
+
     def test_generation_and_harmonies(self):
         with tempfile.TemporaryDirectory() as temp:
             image = Path(temp) / "sample.png"

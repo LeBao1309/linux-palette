@@ -2,6 +2,8 @@
 """Preview wallpaper palettes and apply one through Caelestia's theme API."""
 
 import json
+import configparser
+import hashlib
 import importlib.util
 import math
 from functools import lru_cache
@@ -9,6 +11,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 
@@ -121,6 +124,26 @@ def triangle_mix(colours, weights):
             return colour.lower()
     labs = [_oklab(colour) for colour in colours]
     return _from_oklab(*(sum(weights[j] * labs[j][i] for j in range(3)) / total for i in range(3)))
+
+
+def kde_scheme(colours: dict[str, str], scheme_id: str) -> str:
+    def rgb(role):
+        value = colours[role]
+        return ",".join(str(int(value[i:i + 2], 16)) for i in (0, 2, 4))
+    sections = {
+        "General": {"Name": scheme_id, "ColorScheme": scheme_id},
+        "Colors:Window": {"BackgroundNormal": rgb("surface"), "ForegroundNormal": rgb("onSurface"),
+                          "DecorationFocus": rgb("primary"), "DecorationHover": rgb("secondary")},
+        "Colors:View": {"BackgroundNormal": rgb("surface"), "BackgroundAlternate": rgb("surfaceContainer"),
+                        "ForegroundNormal": rgb("onSurface"), "ForegroundLink": rgb("primary")},
+        "Colors:Button": {"BackgroundNormal": rgb("surfaceContainer"), "ForegroundNormal": rgb("onSurface")},
+        "Colors:Selection": {"BackgroundNormal": rgb("primary"), "ForegroundNormal": rgb("onPrimary")},
+        "Colors:Tooltip": {"BackgroundNormal": rgb("surfaceContainerHigh"), "ForegroundNormal": rgb("onSurface")},
+        "WM": {"activeBackground": rgb("primary"), "activeForeground": rgb("onPrimary"),
+               "inactiveBackground": rgb("surfaceContainer"), "inactiveForeground": rgb("onSurface")},
+    }
+    return "\n".join(f"[{section}]\n" + "\n".join(f"{key}={value}" for key, value in entries.items())
+                     for section, entries in sections.items()) + "\n"
 
 
 def suggested_colours(palette: dict[str, str], seeds: list[tuple[str, Hct | None]],
@@ -342,11 +365,17 @@ class PaletteApp(Gtk.Application):
         self.mix_strokes = []
         self.candidate_colour = None
         self.role_drafts = {}
-        self.undo_colour = None
+        self.undo_history = []
+        self.redo_history = []
         self.syncing_studio = False
 
     def do_activate(self):
         self.window = Gtk.ApplicationWindow(application=self, title="Linux Palette")
+        try:
+            from caelestia.utils.paths import scheme_path
+            self.live_backup = scheme_path.with_name("scheme-live-preview-backup.json")
+        except ImportError:
+            self.live_backup = None
         self.window.set_default_size(1000, 690)
         css = Gtk.CssProvider()
         css.load_from_data(b"""
@@ -414,7 +443,7 @@ class PaletteApp(Gtk.Application):
         self.seed_picker.connect("notify::selected", self.request_refresh)
         sidebar.append(self.seed_picker)
         self.variant = Gtk.DropDown.new_from_strings(VARIANTS)
-        self.variant.connect("notify::selected", self.request_refresh)
+        self.variant.set_visible(False)
         self.mode = Gtk.DropDown.new_from_strings(("dark", "light"))
         self.mode.set_selected(0)
         self.mode.connect("notify::selected", self.request_refresh)
@@ -428,9 +457,6 @@ class PaletteApp(Gtk.Application):
         sidebar.append(self.recipe_hint)
         sidebar.append(Gtk.Label(label="Dark or light", xalign=0))
         sidebar.append(self.mode)
-        advanced = Gtk.Expander(label="Advanced · Material style")
-        advanced.set_child(self.variant)
-        sidebar.append(advanced)
         sidebar.append(Gtk.Separator())
         sidebar.append(Gtk.Label(label="3 · MAKE IT YOURS", xalign=0, css_classes=["step"]))
         self.edit_mode = Gtk.ToggleButton(label="Open Color Studio…")
@@ -442,12 +468,15 @@ class PaletteApp(Gtk.Application):
         sidebar.append(self.show_all)
         studio_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.studio_actions = studio_actions
-        discard = Gtk.Button(label="Discard preview")
-        discard.connect("clicked", self.discard_candidate)
-        studio_actions.append(discard)
-        undo = Gtk.Button(label="Undo last role change")
+        undo = Gtk.Button(label="Undo")
         undo.connect("clicked", self.undo_last_colour)
         studio_actions.append(undo)
+        redo = Gtk.Button(label="Redo")
+        redo.connect("clicked", self.redo_last_colour)
+        studio_actions.append(redo)
+        self.regenerate_primary = Gtk.CheckButton(label="Regenerate related colours using current recipe")
+        self.regenerate_primary.set_tooltip_text("Only applies when editing primary")
+        studio_actions.append(self.regenerate_primary)
         use_colour = Gtk.Button(label="Use colour for selected role", hexpand=True)
         use_colour.add_css_class("apply-button")
         use_colour.connect("clicked", self.use_candidate)
@@ -463,9 +492,24 @@ class PaletteApp(Gtk.Application):
         actions.append(export)
         apply = Gtk.Button(label="Apply to Caelestia")
         apply.connect("clicked", self.apply)
-        apply.set_sensitive(importlib.util.find_spec("caelestia") is not None)
-        apply.set_tooltip_text("Requires caelestia-cli" if not apply.get_sensitive() else "Apply to the current Caelestia desktop")
+        apply.set_sensitive(importlib.util.find_spec("caelestia") is not None and not os.getenv("FLATPAK_ID"))
+        apply.set_tooltip_text("Requires a host Caelestia session" if not apply.get_sensitive() else "Apply to the current Caelestia desktop")
         actions.append(apply)
+        desktop = " ".join(os.getenv(key, "") for key in
+                           ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION")).lower()
+        is_plasma = "plasma" in desktop and shutil.which("plasma-apply-colorscheme") and not os.getenv("FLATPAK_ID")
+        self.desktop_adapter = "kde" if is_plasma else "caelestia" if apply.get_sensitive() and "caelestia" in desktop else None
+        if self.desktop_adapter == "kde":
+            apply.set_label("Apply to Plasma")
+        self.live_preview_available = self.desktop_adapter is not None
+        restore_live = Gtk.Button(label="Restore desktop")
+        restore_live.connect("clicked", self.restore_live)
+        restore_live.set_sensitive(False)
+        self.restore_live_button = restore_live
+        if ((self.desktop_adapter == "caelestia" and getattr(self, "live_backup", None) and self.live_backup.is_file())
+                or (self.desktop_adapter == "kde" and self.kde_preview_state().is_file())):
+            restore_live.set_sensitive(True)
+        actions.append(restore_live)
         self.status = Gtk.Label(xalign=0, wrap=True)
         outer.append(self.status)
 
@@ -494,6 +538,8 @@ class PaletteApp(Gtk.Application):
         self.studio = self.build_color_studio()
         self.studio.set_visible(False)
         main.append(self.studio)
+        preview_pair = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        main.append(preview_pair)
         self.preview = Gtk.Picture()
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_can_shrink(True)
@@ -502,9 +548,25 @@ class PaletteApp(Gtk.Application):
         image_frame.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
         image_frame.set_min_content_height(210)
         image_frame.set_max_content_height(210)
+        image_frame.set_hexpand(True)
+        self.preview.set_hexpand(True)
         image_frame.set_child(self.preview)
-        main.append(image_frame)
+        preview_pair.append(image_frame)
         self.image_frame = image_frame
+        terminal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
+        terminal.set_hexpand(True)
+        terminal.set_size_request(240, 210)
+        terminal.add_css_class("terminal-preview")
+        self.terminal_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), self.terminal_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
+        terminal.append(Gtk.Label(label="bao@caelestia:~", xalign=0, css_classes=["terminal-prompt"]))
+        terminal.append(Gtk.Label(label="$ palette preview", xalign=0, css_classes=["terminal-command"]))
+        terminal.append(Gtk.Label(label="Generating theme colors…", xalign=0, css_classes=["terminal-output"]))
+        terminal.append(Gtk.Label(label="● primary  ● secondary  ● tertiary", xalign=0,
+                                  css_classes=["terminal-accents"]))
+        terminal.append(Gtk.Label(label="Ready.", xalign=0, css_classes=["terminal-output"]))
+        preview_pair.append(terminal)
         self.palette_heading = Gtk.Label(label="Palette colours", xalign=0, css_classes=["step"])
         main.append(self.palette_heading)
         self.swatches = Gtk.FlowBox(column_spacing=12, row_spacing=12, selection_mode=Gtk.SelectionMode.NONE)
@@ -884,8 +946,17 @@ class PaletteApp(Gtk.Application):
         previous = self.palette[role]
         if previous == self.candidate_colour:
             return
-        self.undo_colour = (role,previous)
-        self.palette[role] = self.candidate_colour
+        if role == "primary" and self.regenerate_primary.get_active():
+            before = dict(self.palette)
+            mode = ("dark", "light")[self.mode.get_selected()]
+            clusters = [colour for _, colour in self.seeds if colour is not None]
+            self.palette = harmonize({**self.palette, "primary": self.candidate_colour},
+                                     HARMONIES[self.harmony_index], mode, clusters)
+        else:
+            before = dict(self.palette)
+            self.palette[role] = self.candidate_colour
+        self.undo_history.append((before, dict(self.palette), role))
+        self.redo_history.clear()
         self.role_drafts.pop(role,None)
         self.dirty = True
         self.update_sample()
@@ -893,20 +964,28 @@ class PaletteApp(Gtk.Application):
         self.update_role_choices()
         self.refresh_studio()
 
-    def discard_candidate(self, *_):
-        if self.palette:
-            self.role_drafts.pop(self.active_role,None)
-            self.candidate_colour = self.palette[self.active_role]
-            self.refresh_studio()
-
     def undo_last_colour(self, *_):
-        if self.undo_colour and self.palette:
-            role, colour = self.undo_colour
-            self.palette[role] = colour
-            self.undo_colour = None
+        if self.undo_history and self.palette:
+            before, after, role = self.undo_history.pop()
+            self.redo_history.append((before, after, role))
+            self.palette = before
             self.role_drafts.pop(role,None)
             if role == self.active_role:
-                self.candidate_colour = colour
+                self.candidate_colour = self.palette[role]
+            self.dirty = True
+            self.update_sample()
+            self.render_swatches()
+            self.update_role_choices()
+            self.refresh_studio()
+
+    def redo_last_colour(self, *_):
+        if self.redo_history and self.palette:
+            before, after, role = self.redo_history.pop()
+            self.undo_history.append((before, after, role))
+            self.palette = after
+            self.role_drafts.pop(role, None)
+            if role == self.active_role:
+                self.candidate_colour = self.palette[role]
             self.dirty = True
             self.update_sample()
             self.render_swatches()
@@ -971,7 +1050,8 @@ class PaletteApp(Gtk.Application):
         self.custom_colours = data["custom_colours"]
         self.candidate_colour = None
         self.role_drafts.clear()
-        self.undo_colour = None
+        self.undo_history.clear()
+        self.redo_history.clear()
         self.mix_strokes = data["mix_strokes"]
         if data.get("triangle"):
             triangle = data["triangle"]
@@ -1073,7 +1153,8 @@ class PaletteApp(Gtk.Application):
             self.dirty = False
             self.candidate_colour = None
             self.role_drafts.clear()
-            self.undo_colour = None
+            self.undo_history.clear()
+            self.redo_history.clear()
             self.last_selection = (self.seed_picker.get_selected(), self.variant.get_selected(), self.mode.get_selected(), self.harmony_index)
             self.preview.set_file(Gio.File.new_for_path(str(self.image)))
             self.recipe_hint.set_text(RECIPE_HINTS[self.harmony_index])
@@ -1106,7 +1187,24 @@ class PaletteApp(Gtk.Application):
             f".theme-body {{ color: #{foreground}; }}"
             f".theme-button {{ background: #{primary}; color: #{on_primary}; padding: 8px; border-radius: 8px; }}"
         ).encode())
+        self.terminal_provider.load_from_data((
+            f".terminal-preview {{ background: #{surface}; padding: 12px; border-radius: 10px; }}"
+            f"label.terminal-prompt {{ font-family: monospace; color: #{primary}; font-weight: bold; }}"
+            f"label.terminal-command {{ font-family: monospace; color: #{foreground}; }}"
+            f"label.terminal-accents {{ font-family: monospace; color: #{self.palette['tertiary']}; }}"
+            f"label.terminal-output {{ font-family: monospace; color: #{self.palette.get('secondary', foreground)}; }}"
+        ).encode())
         self.contrast.set_text(f"Text contrast {contrast_ratio(surface, foreground):.1f}:1 · Button contrast {contrast_ratio(primary, on_primary):.1f}:1")
+        if getattr(self, "live_preview_available", False):
+            source = getattr(self, "live_preview_source", 0)
+            if source:
+                GLib.source_remove(source)
+            self.live_preview_source = GLib.timeout_add(350, self.apply_live_preview)
+
+    def apply_live_preview(self):
+        self.live_preview_source = 0
+        self.apply_to_desktop(keep_backup=True)
+        return GLib.SOURCE_REMOVE
 
     def render_swatches(self, *_):
         if self.palette is None:
@@ -1136,7 +1234,8 @@ class PaletteApp(Gtk.Application):
         self.main_heading.set_visible(not editing)
         self.show_all.set_visible(editing)
         self.image_frame.set_visible(not editing)
-        self.edit_mode.set_label("← Back to preview" if editing else "Open Color Studio…")
+        self.edit_mode.set_label("✕" if editing else "Open Color Studio…")
+        self.edit_mode.set_tooltip_text("Close Color Studio" if editing else "Open Color Studio")
         self.render_swatches()
 
     def remove_custom_colour(self, _button, colour):
@@ -1190,6 +1289,15 @@ class PaletteApp(Gtk.Application):
         self.request_refresh()
 
     def apply(self, *_):
+        if getattr(self, "desktop_adapter", None) == "kde":
+            self.apply_kde_preview(commit=True)
+            return
+        self.apply_to_desktop(keep_backup=False)
+
+    def apply_to_desktop(self, keep_backup):
+        if getattr(self, "desktop_adapter", None) == "kde":
+            self.apply_kde_preview(commit=False)
+            return
         if self.palette is None:
             self.status.set_text("Generate a valid preview first.")
             return
@@ -1207,9 +1315,16 @@ class PaletteApp(Gtk.Application):
         except ImportError:
             self.status.set_text("Caelestia CLI is needed for Apply. Use Export instead.")
             return
-        backup = scheme_path.with_name("scheme-before-palette-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
+        backup = getattr(self, "live_backup", None) if keep_backup else None
+        if keep_backup and backup is None:
+            backup = scheme_path.with_name("scheme-live-preview-backup.json")
+        elif backup is None:
+            backup = scheme_path.with_name("scheme-before-palette-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
         try:
-            shutil.copy2(scheme_path, backup)
+            if not backup.exists():
+                shutil.copy2(scheme_path, backup)
+            if keep_backup:
+                self.live_backup = backup
             current = get_scheme()
             mode = ("dark", "light")[self.mode.get_selected()]
             variant = VARIANTS[self.variant.get_selected()]
@@ -1223,12 +1338,123 @@ class PaletteApp(Gtk.Application):
             apply_colours(scheme.colours, scheme.mode)
             if json.loads(scheme_path.read_text())["colours"]["primary"] != self.palette["primary"]:
                 raise RuntimeError("scheme file did not retain the selected palette")
-            self.status.set_text("Scheme saved. Check the live desktop theme.")
+            self.status.set_text("Live desktop preview active. Use Restore desktop to revert." if keep_backup else "Scheme applied to Caelestia.")
             self.status.set_tooltip_text(str(backup))
+            if keep_backup:
+                self.live_backup = backup
+                self.restore_live_button.set_sensitive(True)
         except Exception as exc:
             if backup.exists():
-                shutil.copy2(backup, scheme_path)
+                try:
+                    shutil.copy2(backup, scheme_path)
+                    restored = get_scheme()
+                    apply_colours(restored.colours, restored.mode)
+                    if keep_backup:
+                        backup.unlink(missing_ok=True)
+                        self.live_backup = None
+                        self.restore_live_button.set_sensitive(False)
+                except Exception as rollback_error:
+                    self.status.set_text(f"Apply failed and rollback failed. Backup: {backup}. {rollback_error}")
+                    return
             self.status.set_text(f"Apply failed; scheme restored. Other theme files may need recovery: {exc}")
+
+    def restore_live(self, *_):
+        if getattr(self, "desktop_adapter", None) == "kde":
+            state_path = self.kde_preview_state()
+            try:
+                state = json.loads(state_path.read_text())
+                if not isinstance(state.get("scheme"), str) or not state["scheme"] or len(state["scheme"]) > 200 or any(c in state["scheme"] for c in "\r\n\0"):
+                    raise ValueError("Invalid saved Plasma scheme name")
+                subprocess.run(["plasma-apply-colorscheme", state["scheme"]], check=True, timeout=8)
+                if state.get("preview_file"):
+                    preview_file = Path(state["preview_file"])
+                    expected_dir = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share")) / "color-schemes"
+                    if preview_file.parent == expected_dir and re.fullmatch(r"LinuxPalettePreview-[a-f0-9]{12}\.colors", preview_file.name):
+                        preview_file.unlink(missing_ok=True)
+                state_path.unlink(missing_ok=True)
+                self.restore_live_button.set_sensitive(False)
+                self.status.set_text("Previous Plasma color scheme restored.")
+            except Exception as exc:
+                self.status.set_text(f"Plasma restore failed; backup kept: {exc}")
+            return
+        backup = getattr(self, "live_backup", None)
+        if backup is None or not backup.is_file():
+            self.status.set_text("No live preview backup is available.")
+            return
+        try:
+            from caelestia.utils.paths import scheme_path
+            from caelestia.utils.scheme import get_scheme
+            from caelestia.utils.theme import apply_colours
+            shutil.copy2(backup, scheme_path)
+            scheme = get_scheme()
+            apply_colours(scheme.colours, scheme.mode)
+            backup.unlink()
+            self.live_backup = None
+            self.restore_live_button.set_sensitive(False)
+            self.status.set_text("Previous Caelestia theme restored.")
+        except Exception as exc:
+            self.status.set_text(f"Restore failed; backup kept at {backup}: {exc}")
+
+    def kde_preview_state(self):
+        state_home = Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state"))
+        return state_home / "linux-palette" / "kde-preview.json"
+
+    def apply_kde_preview(self, commit=False):
+        if self.palette is None:
+            return
+        state_path = self.kde_preview_state()
+        scheme_id = "LinuxPalettePreview-" + hashlib.sha256(json.dumps(self.palette, sort_keys=True).encode()).hexdigest()[:12]
+        scheme_text = kde_scheme(self.palette, scheme_id)
+        preview_file = Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local/share")) / f"color-schemes/{scheme_id}.colors"
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            if not state_path.exists():
+                kdeglobals = Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "kdeglobals"
+                config = configparser.ConfigParser(interpolation=None)
+                config.read(kdeglobals)
+                current = config.get("General", "ColorScheme", fallback="")
+                if not current:
+                    raise ValueError("Cannot detect the current Plasma color scheme")
+                temp_state = state_path.with_suffix(".tmp")
+                temp_state.write_text(json.dumps({"scheme": current, "preview_file": ""}))
+                temp_state.replace(state_path)
+                self.restore_live_button.set_sensitive(True)
+            preview_file.parent.mkdir(parents=True, exist_ok=True)
+            temp_file = preview_file.with_suffix(".tmp")
+            temp_file.write_text(scheme_text)
+            temp_file.replace(preview_file)
+            previous = json.loads(state_path.read_text()).get("preview_file")
+            subprocess.run(["plasma-apply-colorscheme", scheme_id], check=True, timeout=8)
+            config = configparser.ConfigParser(interpolation=None)
+            config.read(Path(os.getenv("XDG_CONFIG_HOME", Path.home() / ".config")) / "kdeglobals")
+            if config.get("General", "ColorScheme", fallback="") != scheme_id:
+                raise RuntimeError("Plasma did not activate the generated color scheme")
+            state = json.loads(state_path.read_text())
+            state["preview_file"] = str(preview_file)
+            temp_state = state_path.with_suffix(".tmp")
+            temp_state.write_text(json.dumps(state))
+            temp_state.replace(state_path)
+            if previous and previous != str(preview_file):
+                old = Path(previous)
+                if old.parent == preview_file.parent and re.fullmatch(r"LinuxPalettePreview-[a-f0-9]{12}\.colors", old.name):
+                    old.unlink(missing_ok=True)
+            if commit:
+                state_path.unlink(missing_ok=True)
+                self.restore_live_button.set_sensitive(False)
+                self.status.set_text("Color scheme applied to Plasma.")
+            else:
+                self.restore_live_button.set_sensitive(True)
+                self.status.set_text("Live Plasma preview active. Use Restore desktop to revert.")
+        except Exception as exc:
+            self.status.set_text(f"Plasma preview failed: {exc}")
+
+    def do_shutdown(self):
+        if getattr(self, "desktop_adapter", None) == "kde" and self.kde_preview_state().is_file():
+            self.restore_live()
+        backup = getattr(self, "live_backup", None)
+        if backup and backup.is_file():
+            self.restore_live()
+        Gtk.Application.do_shutdown(self)
 
     def export(self, *_):
         if self.palette is None or self.studio_hex.has_css_class("error"):
