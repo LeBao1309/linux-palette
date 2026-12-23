@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PIL import Image
-from palette import PaletteApp, image_seeds, triangle_mix
+from palette import HARMONIES, PaletteApp, image_seeds, triangle_mix
 from gi.repository import Gdk, GLib
 
 
@@ -22,6 +22,12 @@ def main():
     while context.pending():
         context.iteration(False)
     assert app.window.get_visible()
+    signatures = set()
+    for index in range(len(HARMONIES)):
+        app.harmony_picker.set_selected(index)
+        signatures.add(tuple(app.palette[role] for role in
+                             ("primary", "secondary", "tertiary", "surface")))
+    assert len(signatures) == len(HARMONIES)
     app.edit_mode.set_active(True)
     app.studio_stack.set_visible_child_name("mix")
     colours = ("ff0000", "00ff00", "0000ff")
