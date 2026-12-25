@@ -451,6 +451,9 @@ class PaletteApp(Gtk.Application):
         self.seed_picker = Gtk.DropDown.new_from_strings([name for name, _ in self.seeds])
         self.seed_picker.connect("notify::selected", self.request_refresh)
         sidebar.append(self.seed_picker)
+        self.seed_preview = Gtk.Label(xalign=0)
+        self.seed_preview.add_css_class("hint")
+        sidebar.append(self.seed_preview)
         self.variant = Gtk.DropDown.new_from_strings(VARIANTS)
         self.variant.set_visible(False)
         self.mode = Gtk.DropDown.new_from_strings(("dark", "light"))
@@ -498,7 +501,7 @@ class PaletteApp(Gtk.Application):
         export.add_css_class("apply-button")
         export.connect("clicked", self.export)
         actions.append(export)
-        apply = Gtk.Button(label="Apply to Caelestia")
+        apply = Gtk.Button(label="Apply")
         apply.connect("clicked", self.apply)
         apply.set_sensitive(importlib.util.find_spec("caelestia") is not None and not os.getenv("FLATPAK_ID"))
         apply.set_tooltip_text("Requires a host Caelestia session" if not apply.get_sensitive() else "Apply to the current Caelestia desktop")
@@ -507,8 +510,6 @@ class PaletteApp(Gtk.Application):
                            ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION")).lower()
         is_plasma = "plasma" in desktop and shutil.which("plasma-apply-colorscheme") and not os.getenv("FLATPAK_ID")
         self.desktop_adapter = "kde" if is_plasma else "caelestia" if apply.get_sensitive() and "caelestia" in desktop else None
-        if self.desktop_adapter == "kde":
-            apply.set_label("Apply to Plasma")
         self.live_preview_available = self.desktop_adapter is not None
         restore_live = Gtk.Button(label="Restore desktop")
         restore_live.connect("clicked", self.restore_live)
@@ -1068,6 +1069,7 @@ class PaletteApp(Gtk.Application):
         self.harmony_picker.set_selected(self.harmony_index)
         self.restoring = False
         self.palette = data["colours"]
+        self.seed_preview.set_markup(f'<span foreground="#{self.palette["primary"]}">●</span> Palette seed  #{self.palette["primary"]}')
         self.custom_colours = data["custom_colours"]
         self.candidate_colour = None
         self.role_drafts.clear()
@@ -1168,8 +1170,10 @@ class PaletteApp(Gtk.Application):
         try:
             variant = VARIANTS[self.variant.get_selected()]
             mode = ("dark", "light")[self.mode.get_selected()]
-            base = palette_for(self.image, variant, mode, self.seeds[self.seed_picker.get_selected()][1])
-            clusters = [colour for _, colour in self.seeds if colour is not None]
+            seed = self.seeds[self.seed_picker.get_selected()][1]
+            base = palette_for(self.image, variant, mode, seed)
+            self.seed_preview.set_markup(f'<span foreground="#{base["primary"]}">●</span> Palette seed  #{base["primary"]}')
+            clusters = [seed] if seed is not None else []
             self.palette = harmonize(base, HARMONIES[self.harmony_index], mode, clusters)
             self.dirty = False
             self.candidate_colour = None
@@ -1334,6 +1338,7 @@ class PaletteApp(Gtk.Application):
             from caelestia.utils.paths import scheme_path
             from caelestia.utils.scheme import Scheme, get_scheme
             from caelestia.utils.theme import apply_colours
+            from caelestia.utils.wallpaper import get_wallpaper, set_wallpaper
             from caelestia.utils.material.generator import gen_scheme
         except ImportError:
             self.status.set_text("Caelestia CLI is needed for Apply. Use Export instead.")
@@ -1343,11 +1348,14 @@ class PaletteApp(Gtk.Application):
             backup = scheme_path.with_name("scheme-live-preview-backup.json")
         elif backup is None:
             backup = scheme_path.with_name("scheme-before-palette-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".json")
+        previous_wallpaper = get_wallpaper()
         try:
             if not backup.exists():
                 shutil.copy2(scheme_path, backup)
             if keep_backup:
                 self.live_backup = backup
+            if self.image is not None:
+                set_wallpaper(self.image, no_smart=True)
             current = get_scheme()
             mode = ("dark", "light")[self.mode.get_selected()]
             variant = VARIANTS[self.variant.get_selected()]
@@ -1369,6 +1377,8 @@ class PaletteApp(Gtk.Application):
         except Exception as exc:
             if backup.exists():
                 try:
+                    if previous_wallpaper:
+                        set_wallpaper(Path(previous_wallpaper), no_smart=True)
                     shutil.copy2(backup, scheme_path)
                     restored = get_scheme()
                     apply_colours(restored.colours, restored.mode)
